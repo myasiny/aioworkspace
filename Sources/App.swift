@@ -432,6 +432,15 @@ struct WorkspaceView: View {
     var topbar: some View {
         HStack {
             HStack(spacing: 6) { Circle().fill(model.error == nil ? Color.green : Color.orange).frame(width: 6, height: 6); Text(model.lastFileSync == nil ? model.status : "Project files sync with Codex").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
+            Button { if let p = library.project { model.openProject(p) } } label: { Label("Open in Codex", systemImage: "arrow.up.right") }
+                .buttonStyle(.plain).font(.caption).padding(.leading, 8)
+            Button { showCopyright = true } label: { Label("Copyright", systemImage: "c.circle").labelStyle(.iconOnly) }
+                .buttonStyle(.plain).padding(.leading, 12)
+                .help("Copyright")
+                .popover(isPresented: $showCopyright) {
+                    Text("© 2026 Muhammed Yasin Yildirim")
+                        .font(.callout).textSelection(.enabled).padding(16)
+                }
             if !model.setupIssues.isEmpty {
                 Button { model.showSetup = true } label: { Label("Setup", systemImage: "exclamationmark.circle") }
                     .font(.caption)
@@ -446,15 +455,6 @@ struct WorkspaceView: View {
                       systemImage: colorScheme == .dark ? "sun.max" : "moon")
                     .labelStyle(.iconOnly)
             }.help(colorScheme == .dark ? "Switch to Light theme" : "Switch to Dark theme")
-            Button { if let p = library.project { model.openProject(p) } } label: { Label("Open in Codex", systemImage: "arrow.up.right") }
-                .buttonStyle(.plain).font(.caption).padding(.leading, 8)
-            Button { showCopyright = true } label: { Label("Copyright", systemImage: "c.circle").labelStyle(.iconOnly) }
-                .buttonStyle(.plain).padding(.leading, 12)
-                .help("Copyright")
-                .popover(isPresented: $showCopyright) {
-                    Text("© 2026 Muhammed Yasin Yildirim")
-                        .font(.callout).textSelection(.enabled).padding(16)
-                }
         }.padding(.horizontal, 28).frame(height: 48).background(Color.jrSurface)
     }
     private func projectHeader(_ project: MemoryProject) -> some View {
