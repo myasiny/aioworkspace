@@ -695,8 +695,8 @@ import Speech
                     description: [.init(text: "Product intelligence brings calls, documents, and repository updates into one project workspace.", sources: [done.reference])],
                     current: [.init(text: "The team agreed to run the pilot in one project.", sources: [done.reference])],
                     inProgress: [.init(text: "Sam is preparing the pilot project and gathering reference documents.", sources: [done.reference])],
-                    nextAction: [.init(text: "Choose the repository for the first pilot run.", sources: [done.reference])],
-                    waitingOn: [.init(text: "Confirmation of which company references the pilot can use.", sources: [done.reference])],
+                    nextAction: [.init(text: "Alex will choose the repository for the first pilot run.", sources: [done.reference])],
+                    waitingOn: [.init(text: "The team still needs to confirm which reference documents the pilot can use.", sources: [done.reference])],
                     decisionNeeded: []
                 )
                 try library.saveProjectStatus(previewReport, evidence: evidence, for: p)

@@ -78,8 +78,8 @@ import Foundation
             return .init(description: [.init(text: "The pilot validates the launch workflow.", sources: local)],
                          current: [.init(text: "The launch date is confirmed.", sources: confirmed + local)],
                          inProgress: [.init(text: "The team is preparing the pilot environment.", sources: local)],
-                         nextAction: [.init(text: "Review the pilot plan.", sources: local)],
-                         waitingOn: [.init(text: "Approval of the pilot budget.", sources: confirmed)],
+                         nextAction: [.init(text: "Sam will review the pilot plan.", sources: local)],
+                         waitingOn: [.init(text: "Test run results are still pending.", sources: confirmed)],
                          decisionNeeded: askQuote.map {
                             [.init(source: "Confirmed status", quote: $0)]
                          } ?? [])
@@ -90,8 +90,7 @@ import Foundation
         let question = quickSummary(askQuote: "The team confirmed the launch date.").markdown(evidence: evidence)
         let openQuestion = quickSummary(askQuote: "Is travel approval required?").markdown(evidence: evidence)
         let tentativeAsk = quickSummary(askQuote: "We might need budget approval.").markdown(evidence: evidence)
-        try check([noAsk, fabricatedAsk, negativeAsk, question, openQuestion, tentativeAsk]
-                  .allSatisfy { !$0.contains("Decision needed") },
+        try check([fabricatedAsk, negativeAsk, question, openQuestion, tentativeAsk].allSatisfy { $0 == noAsk },
                   "Quick summary hides absent, invented, negated, and non-request decision text")
         var withQuickSummary = report
         withQuickSummary.quickSummary = quickSummary(askQuote: "Please approve the pilot budget by Friday.")
@@ -99,38 +98,33 @@ import Foundation
         let savedReport = library.savedProjectStatus(for: project)!
         let compact = savedReport.quickSummaryMarkdown ?? ""
         let summary = QuickSummaryContent(markdown: compact)
-        try check(summary.bodyMarkdown.hasPrefix("The pilot validates the launch workflow.") &&
-                  summary.bodyMarkdown.contains("**Currently** — The launch date is confirmed.") &&
-                  summary.bodyMarkdown.contains("**In progress** — The team is preparing the pilot environment.") &&
-                  summary.bodyMarkdown.contains("**Next action** — Review the pilot plan.") &&
-                  summary.bodyMarkdown.contains("**Decision needed** — Please approve the pilot budget by Friday.") &&
-                  !summary.bodyMarkdown.contains("]("),
-                  "Quick summary shows the stand-up and documented decision with citations in the footer")
+        let expectedBody = "The pilot validates the launch workflow. The launch date is confirmed. The team is preparing the pilot environment. Sam will review the pilot plan. Test run results are still pending. Please approve the pilot budget by Friday."
+        try check(summary.bodyMarkdown == expectedBody,
+                  "Quick summary joins sourced sentences and the documented ask into one plain paragraph")
         try check(summary.references == ["[\(job.reference)](../history/\(job.id)/notes.md)", "[Confirmed status](STATUS.md)"],
                   "Quick summary puts each distinct, valid source link in the footer in first-use order")
-        try check(summary.clipboardText.contains("Currently — The launch date is confirmed.") &&
-                  summary.clipboardText.hasSuffix("References · \(job.reference), Confirmed status") &&
-                  !summary.clipboardText.contains("**") && !summary.clipboardText.contains("../history"),
+        let copied = summary.clipboardText
+        try check(copied == "\(expectedBody)\n\nReferences · \(job.reference), Confirmed status",
                   "Copy includes the brief and source IDs in readable plain text")
         let legacySummary = QuickSummaryContent(markdown: """
             **Say this**
 
             Pilot notes include a literal \\[tag\\] and a bullet · value. · [Confirmed status](STATUS.md)
             - **My next move** — Review the plan. · [Confirmed status](STATUS.md)
+            - **In progress** — Sam is setting up the pilot. · [Confirmed status](STATUS.md)
             - **I’m waiting on** — Send the test run. · [Action updates](ACTIONS.json)
             """)
-        try check(legacySummary.bodyMarkdown.contains("**Currently**") &&
-                  legacySummary.bodyMarkdown.contains("**Next action**") && legacySummary.bodyMarkdown.contains("**Waiting on**") &&
-                  legacySummary.clipboardText.contains("a literal [tag] and a bullet · value.") &&
+        try check(legacySummary.clipboardText
+                  .contains("a literal [tag] and a bullet · value. Review the plan. Sam is setting up the pilot. Send the test run.") &&
                   legacySummary.references == ["[Confirmed status](STATUS.md)", "[Action updates](ACTIONS.json)"],
-                  "Existing summaries adopt the new labels and footer without regenerating the report")
+                  "Existing stand-up rows become a paragraph and keep their citations immediately")
         try check(savedReport.markdown.contains("[Confirmed status](STATUS.md)") && savedReport.markdown.contains("../history/\(job.id)/notes.md") && savedReport.markdown.contains("No active blocker is documented."),
                   "The rollup links to canonical sources and labels an empty blocker section")
         let handoffFile = library.folder(project).appendingPathComponent("current/HANDOFF.md")
         try check(savedReport.handoffMarkdown == (try Disk.read(handoffFile)) && savedReport.handoffMarkdown?.contains("../history/\(job.id)/notes.md") == true,
                   "The detailed handoff publishes the same verified links as the compact report")
         var priorFormat = savedReport
-        priorFormat.quickSummaryFormat = nil
+        priorFormat.quickSummaryFormat = 2
         let savedReportFile = library.folder(project).appendingPathComponent("current/PSR.json")
         try Disk.save(priorFormat, savedReportFile)
         try check(library.projectStatusNeedsUpdate(for: project, jobs: legacyJobs) &&
