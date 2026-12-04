@@ -654,8 +654,7 @@ struct WorkspaceView: View {
             if job.notesEdited == true {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("Updated in Codex or your editor", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(Color.jrBlue)
-                    ScrollView { MarkdownNotes(text: job.includingOriginalFile(in: library.read(job)), scrollable: false) }
-                        .frame(maxHeight: .infinity).layoutPriority(1)
+                    sourceTextPreview(job.includingOriginalFile(in: library.read(job)), markdown: true)
                 }
             } else { KnowledgePreview(document: result, date: job.created, originalPath: job.originalPath) }
         } else {
@@ -671,8 +670,7 @@ struct WorkspaceView: View {
                     } else { SourceQuickLook(url: source) }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(1)
             } else {
-                ScrollView { Text(library.read(job)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                    .frame(maxHeight: .infinity).layoutPriority(1)
+                sourceTextPreview(library.read(job))
             }
             if let path = job.originalPath { NoteCompanyContext(originalPath: path) }
         }
@@ -685,9 +683,34 @@ struct WorkspaceView: View {
             if job.state == .attached && job.cleanupPending {
                 Button("Retry cleanup") { model.retryAttachmentCleanup(job) }
             }
-            if hasSource { Button("Show source in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) } }
+            if job.state == .complete, job.notesEdited == true {
+                Button("Show note in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([library.historyURL(job).appendingPathComponent("notes.md")])
+                }
+            } else if hasSource {
+                Button("Show source in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
+            }
         }.font(.caption)
     }
+
+    private func sourceTextPreview(_ text: String, markdown: Bool = false) -> some View {
+        let excerpt = SourceTextExcerpt(text)
+        return VStack(alignment: .leading, spacing: 8) {
+            if excerpt.isTruncated {
+                Text("Showing the beginning. Find the full text in Finder.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                if markdown {
+                    MarkdownNotes(text: excerpt.text, scrollable: false)
+                } else {
+                    Text(excerpt.text).font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }.frame(maxHeight: .infinity).layoutPriority(1)
+    }
+
     @ViewBuilder var currentPanel: some View {
         if let project = library.project {
             let saved = library.savedProjectStatus(for: project)

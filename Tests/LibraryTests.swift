@@ -12,6 +12,14 @@ import AppKit
             guard condition else { throw MemoryError("FAIL: " + text) }; count += 1; print("PASS: " + text)
         }
         try CaptureRegression.timing(check: check)
+        let short = SourceTextExcerpt("Short source")
+        try check(short.text == "Short source" && !short.isTruncated, "Short source previews show all text")
+        let large = SourceTextExcerpt(String(repeating: "Synthetic source row with a few words\n", count: 17_920))
+        try check(large.isTruncated && large.text.split(separator: "\n").count == 160,
+                  "Long source previews keep the native text layout to 160 lines")
+        let oneLine = SourceTextExcerpt(String(repeating: "é🧳", count: 6_000))
+        try check(oneLine.isTruncated && oneLine.text == String(repeating: "é🧳", count: 4_000),
+                  "The preview also bounds a long line without splitting Unicode scalars")
         if CommandLine.arguments.contains("--audio-only") {
             try await CaptureRegression.engine(check: check)
             print("\(count) audio checks passed"); return

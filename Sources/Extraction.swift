@@ -8,6 +8,22 @@ import AVFoundation
 import Speech
 
 struct ExtractedSource { var text: String; var complete: Bool; var notice: String?; var images: [String] = [] }
+struct SourceTextExcerpt {
+    let text: String
+    let isTruncated: Bool
+
+    init(_ source: String) {
+        let scalars = source.unicodeScalars
+        var lines = 1
+        let visible = scalars.prefix(8_000).prefix { scalar in
+            if scalar == "\n" { lines += 1 }
+            return lines <= 160
+        }
+        text = String(visible)
+        isTruncated = visible.endIndex != scalars.endIndex
+    }
+}
+
 enum Extraction {
     static func hash(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
