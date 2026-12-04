@@ -323,7 +323,7 @@ import AppKit
                 answer={'standing':[{'text':'The project is in progress.', 'sources':['Fixture source']}],'completed':[],'blocked':[],'next':[],
                         'handoff':{'progress':[{'text':'The initial workstream is under review.', 'sources':['Fixture source']}],'decisions':[],'risks':[],'actions':[]},
                         'quickSummary':{'description':[{'text':'The project validates an example workflow.', 'sources':['Fixture source']}],
-                                        'sayThis':[],'technicalReadiness':[],'deliveryAndApproval':[],'myNextMove':[],'waitingOn':[],'decisionNeeded':[]}}
+                                        'current':[],'inProgress':[],'nextAction':[],'waitingOn':[],'decisionNeeded':[]}}
                 if (root/'report-always-invalid').exists() or ((root/'report-invalid-once').exists() and local_turns==1):
                   answer['handoff']['progress'][0]['sources']=['unsupplied fixture reference']
               send({'method':'item/completed','params':{'threadId':'fixture-chat','turnId':'turn-1','item':{'type':'agentMessage','phase':'final_answer','text':json.dumps(answer)}}})

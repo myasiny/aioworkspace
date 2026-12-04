@@ -76,10 +76,9 @@ import Foundation
             let local = [job.reference]
             let confirmed = ["Confirmed status"]
             return .init(description: [.init(text: "The pilot validates the launch workflow.", sources: local)],
-                         sayThis: [.init(text: "The launch date is confirmed. The pilot is next.", sources: confirmed + local)],
-                         technicalReadiness: [.init(text: "The team recorded its initial findings.", sources: local)],
-                         deliveryAndApproval: [.init(text: "The pilot budget needs approval.", sources: confirmed)],
-                         myNextMove: [.init(text: "Review the pilot plan.", sources: local)],
+                         current: [.init(text: "The launch date is confirmed.", sources: confirmed + local)],
+                         inProgress: [.init(text: "The team is preparing the pilot environment.", sources: local)],
+                         nextAction: [.init(text: "Review the pilot plan.", sources: local)],
                          waitingOn: [.init(text: "Approval of the pilot budget.", sources: confirmed)],
                          decisionNeeded: askQuote.map {
                             [.init(source: "Confirmed status", quote: $0)]
@@ -101,13 +100,15 @@ import Foundation
         let compact = savedReport.quickSummaryMarkdown ?? ""
         let summary = QuickSummaryContent(markdown: compact)
         try check(summary.bodyMarkdown.hasPrefix("The pilot validates the launch workflow.") &&
-                  summary.bodyMarkdown.contains("**Currently**") && summary.bodyMarkdown.contains("**Decision needed**") &&
-                  summary.bodyMarkdown.contains("Please approve the pilot budget by Friday.") &&
+                  summary.bodyMarkdown.contains("**Currently** — The launch date is confirmed.") &&
+                  summary.bodyMarkdown.contains("**In progress** — The team is preparing the pilot environment.") &&
+                  summary.bodyMarkdown.contains("**Next action** — Review the pilot plan.") &&
+                  summary.bodyMarkdown.contains("**Decision needed** — Please approve the pilot budget by Friday.") &&
                   !summary.bodyMarkdown.contains("]("),
-                  "Quick summary shows the description and documented decision with citations outside the reading flow")
+                  "Quick summary shows the stand-up and documented decision with citations in the footer")
         try check(summary.references == ["[\(job.reference)](../history/\(job.id)/notes.md)", "[Confirmed status](STATUS.md)"],
                   "Quick summary puts each distinct, valid source link in the footer in first-use order")
-        try check(summary.clipboardText.contains("Currently\n\nThe launch date is confirmed.") &&
+        try check(summary.clipboardText.contains("Currently — The launch date is confirmed.") &&
                   summary.clipboardText.hasSuffix("References · \(job.reference), Confirmed status") &&
                   !summary.clipboardText.contains("**") && !summary.clipboardText.contains("../history"),
                   "Copy includes the brief and source IDs in readable plain text")
@@ -128,6 +129,14 @@ import Foundation
         let handoffFile = library.folder(project).appendingPathComponent("current/HANDOFF.md")
         try check(savedReport.handoffMarkdown == (try Disk.read(handoffFile)) && savedReport.handoffMarkdown?.contains("../history/\(job.id)/notes.md") == true,
                   "The detailed handoff publishes the same verified links as the compact report")
+        var priorFormat = savedReport
+        priorFormat.quickSummaryFormat = nil
+        let savedReportFile = library.folder(project).appendingPathComponent("current/PSR.json")
+        try Disk.save(priorFormat, savedReportFile)
+        try check(library.projectStatusNeedsUpdate(for: project, jobs: legacyJobs) &&
+                  !library.projectStatusNeedsUpdate(for: project, jobs: legacyJobs, includeMissingSections: false),
+                  "Reports with a previous Quick summary format refresh when viewed")
+        try Disk.save(savedReport, savedReportFile)
         let pending = try library.addText(title: "Follow-up evidence", text: "A new project update")
         let beforeCommit = try library.allJobs(for: project)
         try check(!library.projectStatusNeedsUpdate(for: project, jobs: beforeCommit), "Pending sources do not trigger a report refresh")

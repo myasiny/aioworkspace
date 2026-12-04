@@ -17,7 +17,7 @@ A personal Codex account can organize sources, create reports, and read its loca
 - YasinJr sends transcript text and other selected evidence to Codex when generating notes. Notes include highlights, decisions, and actions supported by the source. A temporary source clears after its notes have saved. Codex keeps the resulting chat.
 - Import documents, images, code, audio, video, or folders. Files without readable content remain available as attachments. Moving unchanged originals to Trash is a project option.
 - Completed Codex chats can join project knowledge after a quiet period. Archive a project in YasinJr to hide it and pause its background work.
-- Project Briefing shows a Quick summary with source links and a copy button. The status report and handoff below it contain more detail.
+- Project Briefing opens with a short stand-up brief covering the current state, work underway, next action, and open dependencies. Source links and a copy button make it easy to share or check. The status report and handoff below it contain more detail.
 
 ## Settings and storage
 
