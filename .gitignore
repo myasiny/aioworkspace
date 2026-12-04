@@ -1,0 +1,8 @@
+.DS_Store
+.yasinjr/
+outputs/
+work/
+.swiftpm/
+.build/
+*.xcuserstate
+xcuserdata/

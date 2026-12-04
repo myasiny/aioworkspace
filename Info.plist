@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleExecutable</key><string>YasinJr</string>
+<key>CFBundleIdentifier</key><string>local.yasinjr.app</string>
+<key>CFBundleName</key><string>YasinJr</string>
+<key>CFBundleDisplayName</key><string>YasinJr</string>
+<key>CFBundleIconFile</key><string>YasinJr</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.6.18</string>
+<key>CFBundleVersion</key><string>38</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>LSUIElement</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Transcribe your microphone on this Mac when you click Start. No audio recording is saved.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Turn conversations into text using on-device speech recognition.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Transcribe call audio playing on this Mac when you click Start. No audio file is saved.</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
