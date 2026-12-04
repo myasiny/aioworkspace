@@ -363,13 +363,13 @@ import Speech
             (settings.autoProcess && job.state == .complete && job.cleanupPending)
     }
     func processingQueueHelp() -> String {
-        guard let library else { return "Open the note in progress" }
+        guard let library else { return "Open the current activity" }
         let queue = library.projects.filter { !$0.archived }.flatMap { project in
             ((try? library.allJobs(for: project)) ?? []).reversed().filter {
                 $0.id != processing?.job.id && noteIsQueued($0)
             }
         }
-        guard !queue.isEmpty else { return "Open the note in progress. No other notes queued." }
+        guard !queue.isEmpty else { return "Open the current activity. No notes queued." }
         let titles = queue.prefix(6).map { "\($0.project.name) · \($0.title)" }
         let extra = queue.count > titles.count ? "\nPlus \(queue.count - titles.count) more" : ""
         return "Queued notes\n" + titles.joined(separator: "\n") + extra
