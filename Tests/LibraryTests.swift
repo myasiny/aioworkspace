@@ -304,7 +304,7 @@ import AppKit
             page=[member] if (p['projectId']=='fixture' and not p['archived']) else [alias] if (p['projectId']=='fixture-alias' and p['archived']) else []
             r={'data':page+[other],'nextCursor':None}
           elif m=='thread/delete':r={}
-          elif m=='account/read': r={'account':{'type':'chatgpt','planType':'plus'}}
+          elif m=='account/read': r={'account':{'type':'chatgpt','planType':'plus','email':'fixture.user@example.test'}}
           elif m=='app/list':
             apps=[{'id':'outlook','name':'Outlook Email','isAccessible':True,'isEnabled':True},{'id':'teams','name':'Teams','isAccessible':False,'isEnabled':True}]
             r={'data':apps if (root/'connector-fixture').exists() else [],'nextCursor':None}
@@ -346,7 +346,7 @@ import AppKit
         async let projectList = client.listProjects()
         async let account = client.accountState()
         let (list, accountState) = try await (projectList, account)
-        try check(accountState.signedIn && accountState.plan == "plus" &&
+        try check(accountState.signedIn && accountState.plan == "plus" && accountState.email == "fixture.user@example.test" &&
                   SetupChecks.codex(executableAvailable: true, account: accountState) == nil,
                   "A personal account can list projects and passes setup")
         try check(try await client.companyConnections().isEmpty, "The personal account has no company connectors")

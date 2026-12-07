@@ -221,8 +221,9 @@ struct SettingsView: View {
             Text("Defaults for every project").font(.headline).foregroundStyle(Color.jrHeading)
             AISettingsEditor(model: $appDraft.aiModel, effort: $appDraft.aiEffort, catalog: model.modelCatalogs["local"] ?? [], defaults: model.codexDefaults["local"] ?? AIConfiguration())
             CredentialEditor(account: CredentialAccess.appAccount, inheritedAccount: nil).id(CredentialAccess.appAccount)
-            TextField("Name for assigned actions", text: $appDraft.actionOwner, prompt: Text(NSFullUserName()))
-                .help("Uses your Mac account’s full name when blank")
+            TextField("Name for assigned actions", text: $appDraft.actionOwner,
+                      prompt: Text(ActionAssignee(accountEmail: model.account?.email, macName: NSFullUserName()).name))
+                .help("Leave blank to match your Codex account. Uses your Mac name when Codex doesn’t supply a name-shaped email.")
             HStack { Text("Repository updates"); Spacer(); Picker("Repository updates", selection: $appDraft.syncFrequency) { ForEach(SyncFrequency.allCases) { Text($0.label).tag($0) } }.labelsHidden().frame(width: 180) }
             Divider()
             VStack(alignment: .leading, spacing: 13) {

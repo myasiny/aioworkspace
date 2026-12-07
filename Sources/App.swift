@@ -282,7 +282,7 @@ struct WorkspaceView: View {
                 .buttonStyle(.plain)
                 .help("Copyright")
                 .popover(isPresented: $showCopyright) {
-                    Text("© 2026 Muhammed Yasin Yildirim")
+                    Text("© 2026 YasinJr")
                         .font(.callout).foregroundStyle(.primary).textSelection(.enabled).padding(16)
                 }
             }.foregroundStyle(.white.opacity(0.68))
@@ -438,7 +438,8 @@ struct WorkspaceView: View {
             Button { showUsage = true } label: { Label("Usage", systemImage: "gauge.with.dots.needle.50percent") }
                 .popover(isPresented: $showUsage) { UsageSummaryView(model: model, job: selection) }
             ActivityButton(activity: library.activity, open: openNotification, retryRepository: model.retryRepository)
-            ProjectActionsButton(library: library, owner: model.actionOwner, open: openAction, resolve: model.resolveAction)
+            ProjectActionsButton(library: library, assignee: model.actionAssignee, open: openAction,
+                                 resolve: model.resolveAction, reopen: model.reopenAction)
             Button { darkAppearance.toggle() } label: {
                 Label(colorScheme == .dark ? "Switch to Light theme" : "Switch to Dark theme",
                       systemImage: colorScheme == .dark ? "sun.max" : "moon")

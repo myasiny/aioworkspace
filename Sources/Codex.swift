@@ -157,7 +157,8 @@ enum CodexDesktopLink {
         let response = try await request("account/read", ["refreshToken": false])
         let account = response["account"] as? [String: Any] ?? [:]
         return CodexAccountState(workspace: account["workspaceName"] as? String ?? "Codex", plan: account["planType"] as? String ?? "", signedIn: account["type"] is String,
-                                 requiresSignIn: response["requiresOpenaiAuth"] as? Bool ?? true)
+                                 requiresSignIn: response["requiresOpenaiAuth"] as? Bool ?? true,
+                                 email: account["email"] as? String)
     }
     func companyConnections() async throws -> [CompanyConnection] {
         try await connect()

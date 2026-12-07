@@ -156,6 +156,7 @@ struct CodexAccountState: Equatable {
     var plan: String
     var signedIn: Bool
     var requiresSignIn = true
+    var email: String? = nil
 }
 
 enum JobState: String, Codable { case recording, pending, processing, failed, complete, attached }

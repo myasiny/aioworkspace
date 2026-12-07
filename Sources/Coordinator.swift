@@ -225,7 +225,7 @@ import Speech
             let configuration = AIConfiguration.effective(app: settings, project: try library.settings(for: project))
             try configuration.validate(models: modelCatalogs[project.host.id] ?? [], defaultModel: codexDefaults[project.host.id]?.model ?? "")
             let report = try await client(project.host).generateProjectStatus(for: project, evidence: evidence,
-                                                                             configuration: configuration, actionOwner: actionOwner)
+                                                                             configuration: configuration, actionOwner: actionAssignee.name)
             try Task.checkCancellation()
             let latestJobs = try library.allJobs(for: project)
             guard evidence.revision == library.projectStatusRevision(for: project, jobs: latestJobs) else {
@@ -606,17 +606,26 @@ import Speech
         Set companyStatus to explain which sources were actually searched and any access/search failure. If no connector is usable, still organize the submitted source, but report that company context could not be checked. Enterprise sign-in is not evidence that retrieval worked. Do not claim to query Microsoft Copilot unless a real Copilot connector is available; other Microsoft 365 sources can be used directly.
         """
     }
-    var actionOwner: String {
-        let name = settings.actionOwner.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? NSFullUserName() : name
+    var actionAssignee: ActionAssignee {
+        ActionAssignee(override: settings.actionOwner, accountEmail: account?.email, macName: NSFullUserName())
     }
 
     func resolveAction(_ action: ProjectAction, as outcome: ActionDisposition) throws {
         guard let library else { throw MemoryError("Project storage is unavailable.") }
         try library.resolveAction(action, as: outcome)
-        do { try library.refreshContext(for: action.project) }
+        refreshActionContext(for: action.project)
+    }
+
+    func reopenAction(_ resolution: ActionResolution, in project: MemoryProject) throws {
+        guard let library else { throw MemoryError("Project storage is unavailable.") }
+        try library.reopenAction(resolution, in: project)
+        refreshActionContext(for: project)
+    }
+
+    private func refreshActionContext(for project: MemoryProject) {
+        do { try library?.refreshContext(for: project) }
         catch { self.error = "Action saved. Could not refresh project context: \(error.localizedDescription)" }
-        if action.project.host.isLocal { requestProjectStatus(action.project) }
+        if project.host.isLocal { requestProjectStatus(project) }
     }
 
     func syncAll(force: Bool = false) async {
