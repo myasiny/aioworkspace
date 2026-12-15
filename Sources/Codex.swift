@@ -463,7 +463,7 @@ enum CodexDesktopLink {
         defer { conversationNotification = nil }
         var params: [String: Any] = [
             "threadId": chatID, "input": [["type": "text", "text": text]],
-            "additionalContext": ["yasinjr-project-knowledge": ["kind": "untrusted", "name": "YasinJr project references", "value": references]],
+            "additionalContext": ["yasinjr-project-knowledge": ["kind": "untrusted", "name": "yasinjr_project_references", "value": references]],
             "approvalPolicy": "never", "sandboxPolicy": ["type": "readOnly", "networkAccess": false]
         ]
         if !configuration.model.isEmpty { params["model"] = configuration.model }

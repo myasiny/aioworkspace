@@ -48,7 +48,7 @@ enum ProjectConversationChecks {
         let fixture = root.appendingPathComponent("mock-codex")
         let mock = #"""
         #!/usr/bin/python3
-        import json,pathlib,sys,time
+        import json,pathlib,re,sys,time
         root=pathlib.Path(__file__).parent
         turnsfile=root/'turns.json'
         def send(value): print(json.dumps(value),flush=True)
@@ -65,6 +65,10 @@ enum ProjectConversationChecks {
           elif m in ('thread/start','thread/resume','thread/read'):respond(i,{'thread':chat})
           elif m=='thread/turns/list':respond(i,{'data':turns()[-1:] if p.get('sortDirection')=='desc' else turns(),'nextCursor':None})
           elif m=='turn/start':
+            names=[entry.get('name') for entry in p.get('additionalContext',{}).values()]
+            if any(name is not None and not re.fullmatch(r'[a-z][a-z0-9_]{0,63}',name) for name in names):
+              send({'id':i,'error':{'code':-32602,'message':'additional context name must match [a-z][a-z0-9_]{0,63}'}})
+              continue
             history=turns();tid='turn-'+str(len(history)+1);question=p['input'][0]['text']
             respond(i,{'turn':{'id':tid}})
             send({'id':'request-approval','method':'item/commandExecution/requestApproval','params':{'threadId':'fixture-chat','turnId':tid}})
@@ -120,7 +124,8 @@ enum ProjectConversationChecks {
         let references = turnRequests.compactMap { op -> String? in
             let params = op["params"] as? [String: Any]
             let context = params?["additionalContext"] as? [String: [String: String]]
-            return context?["yasinjr-project-knowledge"]?["value"]
+            guard let evidence = context?["yasinjr-project-knowledge"], evidence["kind"] == "untrusted" else { return nil }
+            return evidence["value"]
         }
         let approvals = operations.filter { $0["id"] as? String == "request-approval" }
         try check(sentAgain && finished && opens.count == 1 && resumes.count == 1 && conversation.chat?.id == "fixture-chat" &&
