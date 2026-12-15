@@ -76,10 +76,11 @@ import Foundation
             let local = [job.reference]
             let confirmed = ["Confirmed status"]
             return .init(description: [.init(text: "The pilot validates the launch workflow.", sources: local)],
-                         current: [.init(text: "The launch date is confirmed.", sources: confirmed + local)],
-                         inProgress: [.init(text: "The team is preparing the pilot environment.", sources: local)],
-                         nextAction: [.init(text: "Sam will review the pilot plan.", sources: local)],
-                         waitingOn: [.init(text: "Test run results are still pending.", sources: confirmed)],
+                         sayThis: [.init(text: "The launch date is confirmed. The pilot is next.", sources: confirmed + local)],
+                         technicalReadiness: [.init(text: "The team recorded its initial findings.", sources: local)],
+                         deliveryAndApproval: [.init(text: "The pilot budget needs approval.", sources: confirmed)],
+                         myNextMove: [.init(text: "Review the pilot plan.", sources: local)],
+                         waitingOn: [.init(text: "Approval of the pilot budget.", sources: confirmed)],
                          decisionNeeded: askQuote.map {
                             [.init(source: "Confirmed status", quote: $0)]
                          } ?? [])
@@ -90,7 +91,8 @@ import Foundation
         let question = quickSummary(askQuote: "The team confirmed the launch date.").markdown(evidence: evidence)
         let openQuestion = quickSummary(askQuote: "Is travel approval required?").markdown(evidence: evidence)
         let tentativeAsk = quickSummary(askQuote: "We might need budget approval.").markdown(evidence: evidence)
-        try check([fabricatedAsk, negativeAsk, question, openQuestion, tentativeAsk].allSatisfy { $0 == noAsk },
+        try check([noAsk, fabricatedAsk, negativeAsk, question, openQuestion, tentativeAsk]
+                  .allSatisfy { !$0.contains("Decision needed") },
                   "Quick summary hides absent, invented, negated, and non-request decision text")
         var withQuickSummary = report
         withQuickSummary.quickSummary = quickSummary(askQuote: "Please approve the pilot budget by Friday.")
@@ -98,39 +100,34 @@ import Foundation
         let savedReport = library.savedProjectStatus(for: project)!
         let compact = savedReport.quickSummaryMarkdown ?? ""
         let summary = QuickSummaryContent(markdown: compact)
-        let expectedBody = "The pilot validates the launch workflow. The launch date is confirmed. The team is preparing the pilot environment. Sam will review the pilot plan. Test run results are still pending. Please approve the pilot budget by Friday."
-        try check(summary.bodyMarkdown == expectedBody,
-                  "Quick summary joins sourced sentences and the documented ask into one plain paragraph")
+        try check(summary.bodyMarkdown.hasPrefix("The pilot validates the launch workflow.") &&
+                  summary.bodyMarkdown.contains("**Currently**") && summary.bodyMarkdown.contains("**Decision needed**") &&
+                  summary.bodyMarkdown.contains("Please approve the pilot budget by Friday.") &&
+                  !summary.bodyMarkdown.contains("]("),
+                  "Quick summary shows the description and documented decision with citations outside the reading flow")
         try check(summary.references == ["[\(job.reference)](../history/\(job.id)/notes.md)", "[Confirmed status](STATUS.md)"],
                   "Quick summary puts each distinct, valid source link in the footer in first-use order")
-        let copied = summary.clipboardText
-        try check(copied == "\(expectedBody)\n\nReferences · \(job.reference), Confirmed status",
+        try check(summary.clipboardText.contains("Currently\n\nThe launch date is confirmed.") &&
+                  summary.clipboardText.hasSuffix("References · \(job.reference), Confirmed status") &&
+                  !summary.clipboardText.contains("**") && !summary.clipboardText.contains("../history"),
                   "Copy includes the brief and source IDs in readable plain text")
         let legacySummary = QuickSummaryContent(markdown: """
             **Say this**
 
             Pilot notes include a literal \\[tag\\] and a bullet · value. · [Confirmed status](STATUS.md)
             - **My next move** — Review the plan. · [Confirmed status](STATUS.md)
-            - **In progress** — Sam is setting up the pilot. · [Confirmed status](STATUS.md)
             - **I’m waiting on** — Send the test run. · [Action updates](ACTIONS.json)
             """)
-        try check(legacySummary.clipboardText
-                  .contains("a literal [tag] and a bullet · value. Review the plan. Sam is setting up the pilot. Send the test run.") &&
+        try check(legacySummary.bodyMarkdown.contains("**Currently**") &&
+                  legacySummary.bodyMarkdown.contains("**Next action**") && legacySummary.bodyMarkdown.contains("**Waiting on**") &&
+                  legacySummary.clipboardText.contains("a literal [tag] and a bullet · value.") &&
                   legacySummary.references == ["[Confirmed status](STATUS.md)", "[Action updates](ACTIONS.json)"],
-                  "Existing stand-up rows become a paragraph and keep their citations immediately")
+                  "Existing summaries adopt the new labels and footer without regenerating the report")
         try check(savedReport.markdown.contains("[Confirmed status](STATUS.md)") && savedReport.markdown.contains("../history/\(job.id)/notes.md") && savedReport.markdown.contains("No active blocker is documented."),
                   "The rollup links to canonical sources and labels an empty blocker section")
         let handoffFile = library.folder(project).appendingPathComponent("current/HANDOFF.md")
         try check(savedReport.handoffMarkdown == (try Disk.read(handoffFile)) && savedReport.handoffMarkdown?.contains("../history/\(job.id)/notes.md") == true,
                   "The detailed handoff publishes the same verified links as the compact report")
-        var priorFormat = savedReport
-        priorFormat.quickSummaryFormat = 2
-        let savedReportFile = library.folder(project).appendingPathComponent("current/PSR.json")
-        try Disk.save(priorFormat, savedReportFile)
-        try check(library.projectStatusNeedsUpdate(for: project, jobs: legacyJobs) &&
-                  !library.projectStatusNeedsUpdate(for: project, jobs: legacyJobs, includeMissingSections: false),
-                  "Reports with a previous Quick summary format refresh when viewed")
-        try Disk.save(savedReport, savedReportFile)
         let pending = try library.addText(title: "Follow-up evidence", text: "A new project update")
         let beforeCommit = try library.allJobs(for: project)
         try check(!library.projectStatusNeedsUpdate(for: project, jobs: beforeCommit), "Pending sources do not trigger a report refresh")

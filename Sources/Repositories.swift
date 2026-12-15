@@ -1,8 +1,15 @@
 import Foundation
 
+private struct GitCommandFailure: LocalizedError {
+    let status: Int32
+    let detail: String
+    var errorDescription: String? { detail.isEmpty ? "Git exited with status \(status)." : detail }
+}
+
 @MainActor final class RepositoryService {
     let library: LibraryStore
     private var syncing: Set<String> = []
+    private var indexedRepositories: [String: [RepositoryConfig]] = [:]
     init(library: LibraryStore) { self.library = library }
     private func destination(_ repo: RepositoryConfig, project: MemoryProject) -> URL {
         library.folder(project).appendingPathComponent("repos/\(repo.id)")
@@ -35,9 +42,80 @@ import Foundation
         let helper = "!" + Commands.shellQuote(Bundle.main.executableURL!.path) + " --git-credential " + Commands.shellQuote(project.id) + " " + Commands.shellQuote(repo.credentialHost) + " " + Commands.shellQuote(aliasesJSON)
         let result = try await Commands.run("/usr/bin/git", ["-c", "credential.helper=", "-c", "credential.helper=\(helper)", "-c", "core.hooksPath=/dev/null"] + args,
             environment: ["GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15"], timeout: timeout)
-        guard result.status == 0 else { throw MemoryError(String(result.text.suffix(2500))) }
+        guard result.status == 0 else { throw GitCommandFailure(status: result.status, detail: String(result.text.suffix(2500))) }
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    private func updateCheckout(_ checkout: URL, repo: RepositoryConfig, project: MemoryProject) async throws -> String? {
+        func run(_ args: [String]) async throws -> String {
+            try await git(["-C", checkout.path] + args, project: project, repo: repo)
+        }
+        func requireClean() async throws {
+            guard try await run(["status", "--porcelain", "--untracked-files=all"]).isEmpty else {
+                throw MemoryError("Checkout has local edits. Sync paused; your edits were kept.")
+            }
+        }
+
+        try await requireClean()
+        let tracking = "refs/remotes/origin/\(repo.branch)"
+        let origin = try await run(["config", "--get", "remote.origin.url"])
+        let previousRemote = try? await run(["rev-parse", "--verify", "--quiet", tracking])
+        let source = repo.sourceLocation
+        _ = try await run(["fetch", "--", source, "+refs/heads/\(repo.branch):\(tracking)"])
+        try await requireClean()
+        if try await run(["branch", "--show-current"]) != repo.branch {
+            let exists = try await run(["branch", "--list", repo.branch])
+            let checkoutBranch = exists.isEmpty ? ["-b", repo.branch, "--track", tracking] : [repo.branch]
+            _ = try await run(["checkout", "--no-overwrite-ignore"] + checkoutBranch)
+        }
+        let localTip = try await run(["rev-parse", "HEAD"])
+        let remoteTip = try await run(["rev-parse", tracking])
+        var backup: String?
+        if localTip != remoteTip {
+            var fastForward = true
+            do { _ = try await run(["merge-base", "--is-ancestor", localTip, remoteTip]) }
+            catch let error as GitCommandFailure where error.status == 1 { fastForward = false }
+            if fastForward {
+                _ = try await run(["merge", "--ff-only", "--no-overwrite-ignore", remoteTip])
+            } else {
+                guard origin == source, repo.commit == localTip else {
+                    throw MemoryError("The branch can’t fast-forward. The checkout has commits outside its last recorded remote snapshot. Local history was kept. Open the checkout to review the branch before retrying.")
+                }
+                // A previous retry may already have fetched the rewritten branch.
+                let pastRemoteTips = previousRemote == localTip ? [] :
+                    try await run(["reflog", "show", "--format=%H", tracking]).split(separator: "\n").map(String.init)
+                guard previousRemote == localTip || pastRemoteTips.contains(localTip) else {
+                    throw MemoryError("The branch can’t fast-forward and its previous remote tip could not be verified. Local history was kept. Open the checkout to review the branch before retrying.")
+                }
+                try await requireClean()
+                guard try await run(["branch", "--show-current"]) == repo.branch,
+                      try await run(["rev-parse", "HEAD"]) == localTip else {
+                    throw MemoryError("The checkout changed during sync. Local history was kept. Retry when the checkout is idle.")
+                }
+                let name = "yasinjr-backup/\(repo.branch)-\(localTip.prefix(8))-\(UUID().uuidString.prefix(8).lowercased())"
+                // Rename first so the entire old branch survives even if checkout fails.
+                _ = try await run(["branch", "-m", repo.branch, name])
+                do {
+                    guard try await run(["rev-parse", "refs/heads/\(name)"]) == localTip,
+                          try await run(["rev-parse", tracking]) == remoteTip else {
+                        throw MemoryError("A branch moved during recovery. Retry when the checkout is idle.")
+                    }
+                    _ = try await run(["checkout", "--no-overwrite-ignore", "-b", repo.branch, "--track", tracking])
+                } catch {
+                    let original = error
+                    do { _ = try await run(["branch", "-m", name, repo.branch]) }
+                    catch {
+                        throw MemoryError("Recovery paused. The previous branch is saved as \(name). \(original.localizedDescription)")
+                    }
+                    throw MemoryError("Recovery paused; the previous branch was restored. \(original.localizedDescription)")
+                }
+                backup = name
+            }
+        }
+        if origin != source { _ = try await run(["remote", "set-url", "origin", source]) }
+        return backup
+    }
+
     func branches(_ repo: RepositoryConfig, project: MemoryProject) async throws -> [String] {
         try validate(repo)
         let output = try await git(["ls-remote", "--heads", "--", repo.sourceLocation], project: project, repo: repo)
@@ -46,14 +124,24 @@ import Foundation
     func sync(_ project: MemoryProject, force: Bool = false, repositoryID: String? = nil, defaultFrequency: SyncFrequency = .hourly) async throws {
         guard !project.archived, !syncing.contains(project.id) else { return }
         syncing.insert(project.id); defer { syncing.remove(project.id) }
-        try library.prepare(project)
-        var settings = try library.settings(for: project)
+        let library = self.library
+        let settings = try await Task.detached(priority: .utility) { try library.settings(for: project) }.value
         library.activity.observeRepositories(settings.repositories, in: project)
         guard force || settings.autoSync else { return }
-        for index in settings.repositories.indices {
-            var repo = settings.repositories[index]
-            guard repo.enabled, !repo.archived, repositoryID == nil || repositoryID == repo.id else { continue }
-            if !force, let last = repo.lastSync, Date() < (settings.syncFrequency ?? defaultFrequency).next(after: last) { continue }
+        let now = Date()
+        let frequency = settings.syncFrequency ?? defaultFrequency
+        let due = settings.repositories.filter { repo in
+            guard repo.enabled, !repo.archived, repositoryID == nil || repositoryID == repo.id else { return false }
+            return force || repo.lastSync.map { frequency.next(after: $0) <= now } ?? true
+        }
+        if !due.isEmpty { try library.prepare(project) }
+        for candidate in due {
+            let current = try library.settings(for: project)
+            guard force || current.autoSync,
+                  var repo = current.repositories.first(where: {
+                      $0.id == candidate.id && $0.enabled && !$0.archived &&
+                      $0.branch == candidate.branch && $0.location == candidate.location
+                  }) else { continue }
             let previous = repo
             library.activity.checking(repo, in: project)
             defer { library.activity.repositoryFinished(repo, previous: previous, in: project) }
@@ -61,24 +149,12 @@ import Foundation
                 try validate(repo)
                 let destination = destination(repo, project: project)
                 let source = repo.sourceLocation
+                var backup: String?
                 if checkout(repo, project: project) == nil {
                     if FileManager.default.fileExists(atPath: destination.path) { throw MemoryError("A partial checkout already exists. Remove or rename it before retrying: \(destination.path)") }
                     _ = try await git(["clone", "--single-branch", "--branch", repo.branch, "--", source, destination.path], project: project, repo: repo)
                 } else {
-                    let dirty = try await git(["-C", destination.path, "status", "--porcelain"], project: project, repo: repo)
-                    guard dirty.isEmpty else { throw MemoryError("Checkout has local edits. Sync paused; your edits were kept.") }
-                    let origin = try await git(["-C", destination.path, "config", "--get", "remote.origin.url"], project: project, repo: repo)
-                    _ = try await git(["-C", destination.path, "fetch", "--", source, "+refs/heads/\(repo.branch):refs/remotes/origin/\(repo.branch)"], project: project, repo: repo)
-                    let localBranch = try await git(["-C", destination.path, "branch", "--show-current"], project: project, repo: repo)
-                    if localBranch != repo.branch {
-                        let exists = try await git(["-C", destination.path, "branch", "--list", repo.branch], project: project, repo: repo)
-                        if exists.isEmpty { _ = try await git(["-C", destination.path, "checkout", "-b", repo.branch, "--track", "origin/\(repo.branch)"], project: project, repo: repo) }
-                        else { _ = try await git(["-C", destination.path, "checkout", repo.branch], project: project, repo: repo) }
-                    }
-                    _ = try await git(["-C", destination.path, "merge", "--ff-only", "origin/\(repo.branch)"], project: project, repo: repo)
-                    if origin != source {
-                        _ = try await git(["-C", destination.path, "remote", "set-url", "origin", source], project: project, repo: repo)
-                    }
+                    backup = try await updateCheckout(destination, repo: repo, project: project)
                 }
                 let commit = try await git(["-C", destination.path, "rev-parse", "HEAD"], project: project, repo: repo)
                 let changed = commit != repo.commit
@@ -86,14 +162,17 @@ import Foundation
                     let log = try await git(["-C", destination.path, "log", "-15", "--date=iso-strict", "--format=%h %ad %s"], project: project, repo: repo)
                     let inventory = try await git(["-C", destination.path, "ls-files"], project: project, repo: repo)
                     var source = "# Repository snapshot\n\nName: \(repo.name)\nLocation: \(repo.location)\nBranch: \(repo.branch)\nPrevious commit: \(repo.commit ?? "first sync")\nCurrent commit: \(commit)\nLocal checkout: \(destination.path)\nObserved: \(Date().ISO8601Format())\n\n## Recent commits\n\n\(log)\n\n## File inventory\n\n\(String(inventory.prefix(30_000)))\n"
+                    if let backup { source += "\nThe remote branch history changed. The previous tip is saved locally on \(backup).\n" }
                     let readme = destination.appendingPathComponent("README.md")
-                    if let text = try? Disk.read(readme) { source += "\n## README evidence\n\n\(String(text.prefix(30_000)))" }
+                    if let text = await Task.detached(priority: .utility, operation: { try? Disk.read(readme) }).value {
+                        source += "\n## README evidence\n\n\(String(text.prefix(30_000)))"
+                    }
                     _ = try library.addText(title: "\(repo.name) · \(repo.branch) · \(commit.prefix(8))", text: source, kind: "Repository update", in: project)
                     try Disk.write(source, library.folder(project).appendingPathComponent("sync-history/\(repo.id)-\(UUID().uuidString).md"))
                 }
-                repo.commit = commit; repo.lastSync = Date(); repo.message = "Up to date · \(commit.prefix(8))"
+                repo.commit = commit; repo.lastSync = Date()
+                repo.message = "Up to date · \(commit.prefix(8))" + (backup.map { " · Previous tip saved to \($0)" } ?? "")
             } catch { repo.message = error.localizedDescription; repo.lastSync = Date() }
-            settings.repositories[index] = repo
             // Merge only sync metadata so edits made in Settings during a fetch are preserved.
             var latest = try library.settings(for: project)
             if let position = latest.repositories.firstIndex(where: { $0.id == repo.id && $0.branch == repo.branch && $0.location == repo.location }) {
@@ -103,12 +182,21 @@ import Foundation
                 try library.saveSettings(latest, for: project)
             }
         }
-        let latest = try library.settings(for: project)
+        let latest = due.isEmpty ? settings : try library.settings(for: project)
+        guard indexedRepositories[project.id] != latest.repositories else { return }
         var index = "# Repository state\n\nObserved: \(Date().ISO8601Format())\n\n"
         for repo in latest.repositories {
             index += "## \(repo.name)\n\nSource: \(repo.location)\nBranch: \(repo.branch)\nState: \(repo.archived ? "Archived" : repo.enabled ? "Active" : "Disabled")\nCommit: \(repo.commit ?? "not synced")\nLast check: \(repo.lastSync?.ISO8601Format() ?? "never")\nStatus: \(repo.message ?? "not synced")\nCheckout: repos/\(repo.id)\n\n"
         }
-        try Disk.write(index, library.folder(project).appendingPathComponent("current/repositories.md")); try library.refreshContext(for: project)
+        let indexFile = library.folder(project).appendingPathComponent("current/repositories.md")
+        let markdown = index
+        let wroteIndex = try await Task.detached(priority: .utility) {
+            if latest.repositories.isEmpty && !FileManager.default.fileExists(atPath: indexFile.path) { return false }
+            try Disk.write(markdown, indexFile)
+            return true
+        }.value
+        if wroteIndex { try await library.refreshContextInBackground(for: project) }
+        indexedRepositories[project.id] = latest.repositories
     }
 }
 

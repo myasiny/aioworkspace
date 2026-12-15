@@ -24,21 +24,14 @@ enum ProjectCatalog {
     // removed even after the filesystem removes or recreates the directory.
     static func removalKey(_ project: MemoryProject) -> String {
         guard project.host.isLocal, !project.roots.isEmpty else { return project.id }
-        let roots = project.roots.map(localComparisonPath)
-        return project.host.id + ":location:" + roots.map { "\($0.utf8.count):\($0)" }.joined()
-    }
-    static func localComparisonPath(_ value: String) -> String {
-        let url = URL(fileURLWithPath: value).standardizedFileURL
-        var ancestor = url
-        var missing: [String] = []
-        while !FileManager.default.fileExists(atPath: ancestor.path), ancestor.path != "/" {
-            missing.append(ancestor.lastPathComponent)
-            ancestor.deleteLastPathComponent()
+        let roots = project.roots.map { root -> String in
+            let url = URL(fileURLWithPath: root).standardizedFileURL.resolvingSymlinksInPath()
+            var probe = url
+            while !FileManager.default.fileExists(atPath: probe.path), probe.path != "/" { probe.deleteLastPathComponent() }
+            let sensitive = (try? probe.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? true
+            return sensitive ? url.path : url.path.lowercased()
         }
-        let base = ancestor.resolvingSymlinksInPath()
-        let path = missing.reversed().reduce(base) { $0.appendingPathComponent($1) }.path
-        let sensitive = (try? base.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? true
-        return sensitive ? path : path.lowercased()
+        return project.host.id + ":location:" + roots.map { "\($0.utf8.count):\($0)" }.joined()
     }
     static func unique(_ records: [MemoryProject]) -> [MemoryProject] {
         var order: [String] = [], groups: [String: [MemoryProject]] = [:]

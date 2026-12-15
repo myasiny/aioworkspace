@@ -188,7 +188,14 @@ struct SettingsView: View {
     @State private var feedback = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            HStack { Label("Settings", systemImage: "bolt.fill").font(.title2.bold()).foregroundStyle(Color.jrHeading); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
+            HStack {
+                Label("Settings", systemImage: "bolt.fill").font(.title2.bold()).foregroundStyle(Color.jrHeading)
+                Spacer()
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("Version \(version)").font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
             Picker("Settings", selection: $section) { Text("App").tag("App"); Text("Project").tag("Project") }.pickerStyle(.segmented).labelsHidden().frame(width: 240)
             ScrollViewReader { scroll in
                 ScrollView {
@@ -221,9 +228,7 @@ struct SettingsView: View {
             Text("Defaults for every project").font(.headline).foregroundStyle(Color.jrHeading)
             AISettingsEditor(model: $appDraft.aiModel, effort: $appDraft.aiEffort, catalog: model.modelCatalogs["local"] ?? [], defaults: model.codexDefaults["local"] ?? AIConfiguration())
             CredentialEditor(account: CredentialAccess.appAccount, inheritedAccount: nil).id(CredentialAccess.appAccount)
-            TextField("Name for assigned actions", text: $appDraft.actionOwner,
-                      prompt: Text(ActionAssignee(accountEmail: model.account?.email, macName: NSFullUserName()).name))
-                .help("Leave blank to match your Codex account. Uses your Mac name when Codex doesn’t supply a name-shaped email.")
+            assignedActionName
             HStack { Text("Repository updates"); Spacer(); Picker("Repository updates", selection: $appDraft.syncFrequency) { ForEach(SyncFrequency.allCases) { Text($0.label).tag($0) } }.labelsHidden().frame(width: 180) }
             Divider()
             VStack(alignment: .leading, spacing: 13) {
@@ -232,7 +237,7 @@ struct SettingsView: View {
                 Toggle("Create AI notes after capture or import", isOn: $appDraft.autoProcess)
                 Toggle("Include completed Codex chats in project knowledge", isOn: $appDraft.includeCodexChats)
                 Text("Checks every minute while open. Imports completed messages and research results into dated notes; original chats stay in Codex. Existing knowledge is kept when disabled.").font(.caption).foregroundStyle(.secondary)
-                Text("Your mic always starts off. Enable it explicitly from the floating capture controls. The capture control is separate from your call app’s mute button. Summaries use your Codex account.").font(.caption).foregroundStyle(.secondary)
+                Text("Your mic always starts off. Enable it explicitly from the floating capture controls. This does not change Teams mute. Summaries use your Codex account.").font(.caption).foregroundStyle(.secondary)
             }.disabled(model.recorder.active)
             Divider()
             VStack(alignment: .leading, spacing: 12) {
@@ -257,6 +262,32 @@ struct SettingsView: View {
                 }.padding(.top, 10).font(.caption)
             }.font(.caption)
             Button("Save app settings") { saveApp() }.buttonStyle(JRPrimaryButtonStyle())
+        }
+    }
+    private var assignedActionName: some View {
+        let suggested = model.actionAssignee(override: "")
+        let usesDefault = appDraft.actionOwner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 7) {
+            Text("Name for assigned actions").font(.headline).foregroundStyle(Color.jrHeading)
+            Text("YasinJr uses this name to find tasks assigned to you in Project Actions.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                if let accountName = suggested.accountName {
+                    Text("\(usesDefault ? "Using Codex account name" : "Suggested from your Codex account") · \(accountName)")
+                } else if model.checkingConnections && model.account == nil {
+                    Text("Reading your Codex account…")
+                } else if !suggested.name.isEmpty {
+                    Text("\(usesDefault ? "Using your Mac account name" : "Suggested from this Mac") · \(suggested.name)")
+                }
+                if !usesDefault {
+                    Spacer()
+                    Button(suggested.accountName == nil ? "Use automatic name" : "Use Codex account name") {
+                        appDraft.actionOwner = ""
+                    }
+                }
+            }.font(.caption).foregroundStyle(.secondary)
+            TextField("Name for assigned actions", text: $appDraft.actionOwner, prompt: Text("Enter a different name"))
+                .textFieldStyle(.roundedBorder)
         }
     }
     @ViewBuilder var projectSettings: some View {
@@ -298,18 +329,11 @@ struct SettingsView: View {
         do { try AIConfiguration(model: appDraft.aiModel, effort: appDraft.aiEffort).validate(models: model.modelCatalogs["local"] ?? [], defaultModel: model.codexDefaults["local"]?.model ?? "") }
         catch { feedback = error.localizedDescription; return }
         let reconnect = model.settings.hosts != appDraft.hosts || model.settings.codexExecutable != appDraft.codexExecutable
-        let companySearchChanged = model.settings.useCompanyKnowledge != appDraft.useCompanyKnowledge
         var expected = appBaseline, current = model.settings; expected.selectedProject = nil; current.selectedProject = nil
         guard current == expected else { feedback = "App settings changed elsewhere. Close and reopen Settings to load them."; return }
         appDraft.selectedProject = model.settings.selectedProject; model.settings = appDraft; model.saveSettings(); appBaseline = appDraft
         model.runQueue(); feedback = "App defaults saved."
-        Task {
-            if reconnect { await model.reconnect() }
-            else {
-                await model.checkSetup()
-                if companySearchChanged { await model.refreshConnections() }
-            }
-        }
+        Task { if reconnect { await model.reconnect() } else { await model.checkSetup() } }
     }
     @discardableResult func saveProject(_ p: MemoryProject) -> Bool {
         do {

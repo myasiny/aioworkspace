@@ -267,11 +267,9 @@ import Foundation
         let statusEvidence = try library.projectStatusEvidence(for: deletion)
         let status = ProjectStatusReport(standing: [.init(text: "Fixture report", sources: [deleted.reference])], completed: [], blocked: [], next: [])
         try library.saveProjectStatus(status, evidence: statusEvidence, for: deletion)
-        let projectStorage = library.folder(deletion).resolvingSymlinksInPath().standardizedFileURL
-        let expectedHistory = library.historyURL(deleted).resolvingSymlinksInPath().standardizedFileURL
         var trash: [URL] = []
         func trashFixture(_ file: URL) throws {
-            guard file.standardizedFileURL.path.hasPrefix(projectStorage.path + "/") else {
+            guard file.standardizedFileURL.path.hasPrefix(library.folder(deletion).standardizedFileURL.path + "/") else {
                 throw MemoryError("Deletion attempted to touch a source outside the fixture")
             }
             trash.append(file)
@@ -281,7 +279,7 @@ import Foundation
         let afterDeletion = try library.allJobs(for: deletion)
         let afterContext = try Disk.read(library.folder(deletion).appendingPathComponent("current/CONTEXT.md"))
         let receipts = try library.deletedNotes(for: deletion)
-        try check(afterDeletion.isEmpty && trash.count == 1 && trash[0].standardizedFileURL.path == expectedHistory.path &&
+        try check(afterDeletion.isEmpty && trash.count == 1 && trash[0].path == library.historyURL(deleted).path &&
                   !afterContext.contains(deleted.reference) && library.savedProjectStatus(for: deletion) == nil &&
                   !library.activity.timeline.contains { $0.destination == .note(deleted.id) },
                   "Deleting a completed note removes its history folder, citations, report, and notifications")

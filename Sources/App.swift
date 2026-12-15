@@ -192,12 +192,15 @@ struct WorkspaceView: View {
     @State private var showNote = false
     @State private var noteTitle = ""
     @State private var noteText = ""
+    @State private var exportingHandoff = false
+    @State private var conversation: ProjectConversation?
     @State private var callTitle = ""
     @State private var showCaptureOptions = false
     @State private var revealRequest = 0
     @State private var reportRevealRequest = 0
     @State private var sourceNotesExpanded = false
     @State private var settingsRepositoryID: String?
+    @State private var queueHelp = "Show the note in progress"
     var selection: KnowledgeJob? { library.jobs.first { $0.id == selectedJob } }
     func matchingJobs() -> [KnowledgeJob] {
         let search = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -239,6 +242,7 @@ struct WorkspaceView: View {
             SettingsView(model: model, library: library, repositoryID: settingsRepositoryID)
         }
         .sheet(isPresented: $showNote) { noteSheet }
+        .sheet(item: $conversation) { ProjectConversationView(conversation: $0) }
         .sheet(item: $model.projectToDelete) { RemoveProjectView(model: model, project: $0) }
         .alert("Delete note?", isPresented: Binding(get: { noteToDelete != nil }, set: { if !$0 { noteToDelete = nil } }),
                presenting: noteToDelete) { job in
@@ -272,20 +276,7 @@ struct WorkspaceView: View {
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 10) { Image(systemName: "bolt.fill").foregroundStyle(Color.jrSky).font(.title); Text("YasinJr").font(.system(size: 23, weight: .bold)) }.padding(.top, 18)
-            HStack(spacing: 8) {
-                Text("All-in-one workspace")
-                    .font(.system(size: 9, weight: .semibold)).tracking(1.8)
-                Button { showCopyright = true } label: {
-                    Label("Copyright", systemImage: "c.circle").labelStyle(.iconOnly)
-                        .font(.system(size: 11))
-                }
-                .buttonStyle(.plain)
-                .help("Copyright")
-                .popover(isPresented: $showCopyright) {
-                    Text("© 2026 YasinJr")
-                        .font(.callout).foregroundStyle(.primary).textSelection(.enabled).padding(16)
-                }
-            }.foregroundStyle(.white.opacity(0.68))
+            Text("All-in-one workspace").font(.system(size: 9, weight: .semibold)).tracking(1.8).foregroundStyle(.white.opacity(0.6))
             HStack(spacing: 8) {
                 Text("Codex projects").font(.subheadline.bold())
                 Spacer(minLength: 0)
@@ -350,11 +341,7 @@ struct WorkspaceView: View {
             .defaultScrollAnchor(.top, for: .sizeChanges)
 
             VStack(alignment: .leading, spacing: 8) {
-                SidebarWork(activity: library.activity, note: model.processing,
-                            recording: recorder.active, disabled: recorder.active || model.managingProjects,
-                            openNote: revealProcessingNote, openActivity: { entry in
-                    if let error = openNotification(entry) { model.error = error }
-                }, queueHelp: model.processingQueueHelp)
+                if let activity = model.processing { organizingCard(activity) }
                 VStack(alignment: .leading, spacing: 14) {
                     Button { model.splitSource = nil; model.showNewProject = true } label: { Label("New project", systemImage: "plus") }
                         .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).disabled(recorder.active || model.managingProjects)
@@ -363,6 +350,30 @@ struct WorkspaceView: View {
                 }
             }
         }.padding(20).foregroundStyle(.white).background(Color.jrSidebar)
+    }
+
+    private func organizingCard(_ activity: AppModel.ProcessingActivity) -> some View {
+        Button { revealProcessingNote(activity.job) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini).tint(.white)
+                    Text(activity.job.state == .complete ? "Finishing note" : "Organizing")
+                    Spacer(minLength: 4)
+                    Text(activity.started, style: .timer).monospacedDigit().lineLimit(1)
+                }.font(.caption.weight(.semibold))
+                Text(activity.job.title).font(.caption).lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 46)
+            .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(recorder.active || model.managingProjects)
+        .accessibilityHint("Opens the note in progress")
+        .help(queueHelp)
+        .onHover { if $0 { queueHelp = model.processingQueueHelp() } }
     }
 
     private func revealProcessingNote(_ job: KnowledgeJob) {
@@ -416,6 +427,10 @@ struct WorkspaceView: View {
     }
 
     private func openAction(_ action: ProjectAction) -> String? {
+        if action.proofSource == "Confirmed status" {
+            let source = library.folder(action.project).appendingPathComponent("current/STATUS.md")
+            return NSWorkspace.shared.open(source) ? nil : "This source is unavailable."
+        }
         let key = action.noteID.map { "note:" + $0 } ?? "report:\(action.project.id)"
         return openNotification(ActivityEntry(key: key, projectID: action.project.id, projectName: action.project.name,
                                               state: .completed, title: action.text, date: Date()))
@@ -423,13 +438,7 @@ struct WorkspaceView: View {
 
     var topbar: some View {
         HStack {
-            HStack(spacing: 10) {
-                Button { if let p = library.project { model.openProject(p) } } label: { Label("Open in Codex", systemImage: "arrow.up.right") }
-                    .buttonStyle(.plain).font(.caption)
-                Circle().fill(model.error == nil ? Color.green : Color.orange).frame(width: 4, height: 4).accessibilityHidden(true)
-                Text(model.lastFileSync == nil ? model.status : "Project files sync with Codex")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-            }
+            HStack(spacing: 6) { Circle().fill(model.error == nil ? Color.green : Color.orange).frame(width: 6, height: 6); Text(model.lastFileSync == nil ? model.status : "Project files sync with Codex").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
             if !model.setupIssues.isEmpty {
                 Button { model.showSetup = true } label: { Label("Setup", systemImage: "exclamationmark.circle") }
                     .font(.caption)
@@ -445,6 +454,15 @@ struct WorkspaceView: View {
                       systemImage: colorScheme == .dark ? "sun.max" : "moon")
                     .labelStyle(.iconOnly)
             }.help(colorScheme == .dark ? "Switch to Light theme" : "Switch to Dark theme")
+            Button { if let p = library.project { model.openProject(p) } } label: { Label("Open in Codex", systemImage: "arrow.up.right") }
+                .buttonStyle(.plain).font(.caption).padding(.leading, 8)
+            Button { showCopyright = true } label: { Label("Copyright", systemImage: "c.circle").labelStyle(.iconOnly) }
+                .buttonStyle(.plain).padding(.leading, 12)
+                .help("Copyright")
+                .popover(isPresented: $showCopyright) {
+                    Text("© 2026 YasinJr")
+                        .font(.callout).textSelection(.enabled).padding(16)
+                }
         }.padding(.horizontal, 28).frame(height: 48).background(Color.jrSurface)
     }
     private func projectHeader(_ project: MemoryProject) -> some View {
@@ -508,6 +526,12 @@ struct WorkspaceView: View {
             Button { showNote = true } label: { Label("Add note", systemImage: "square.and.pencil") }.disabled(library.project?.archived == true)
             Button { chooseFiles() } label: { Label(model.importing ? "Importing…" : "Import files or folders", systemImage: "tray.and.arrow.down") }
                 .disabled(library.project?.archived == true || model.importing || model.managingProjects)
+            Button { if let project = library.project { saveHandoff(for: project) } } label: {
+                if exportingHandoff { ProgressView().controlSize(.small).accessibilityLabel("Preparing handoff") }
+                else { Label("Handoff", systemImage: "square.and.arrow.up") }
+            }
+            .disabled(exportingHandoff || library.project?.root == nil || model.managingProjects)
+            .help("Save the project’s knowledge as Markdown")
         }.controlSize(.regular)
     }
     var inboxPanel: some View {
@@ -639,7 +663,8 @@ struct WorkspaceView: View {
             if job.notesEdited == true {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("Updated in Codex or your editor", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(Color.jrBlue)
-                    sourceTextPreview(job.includingOriginalFile(in: library.read(job)), markdown: true)
+                    ScrollView { MarkdownNotes(text: job.includingOriginalFile(in: library.read(job)), scrollable: false) }
+                        .frame(maxHeight: .infinity).layoutPriority(1)
                 }
             } else { KnowledgePreview(document: result, date: job.created, originalPath: job.originalPath) }
         } else {
@@ -655,7 +680,8 @@ struct WorkspaceView: View {
                     } else { SourceQuickLook(url: source) }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(1)
             } else {
-                sourceTextPreview(library.read(job))
+                ScrollView { Text(library.read(job)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxHeight: .infinity).layoutPriority(1)
             }
             if let path = job.originalPath { NoteCompanyContext(originalPath: path) }
         }
@@ -668,34 +694,9 @@ struct WorkspaceView: View {
             if job.state == .attached && job.cleanupPending {
                 Button("Retry cleanup") { model.retryAttachmentCleanup(job) }
             }
-            if job.state == .complete, job.notesEdited == true {
-                Button("Show note in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([library.historyURL(job).appendingPathComponent("notes.md")])
-                }
-            } else if hasSource {
-                Button("Show source in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
-            }
+            if hasSource { Button("Show source in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) } }
         }.font(.caption)
     }
-
-    private func sourceTextPreview(_ text: String, markdown: Bool = false) -> some View {
-        let excerpt = SourceTextExcerpt(text)
-        return VStack(alignment: .leading, spacing: 8) {
-            if excerpt.isTruncated {
-                Text("Showing the beginning. Find the full text in Finder.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            ScrollView {
-                if markdown {
-                    MarkdownNotes(text: excerpt.text, scrollable: false)
-                } else {
-                    Text(excerpt.text).font(.system(size: 11, design: .monospaced))
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }.frame(maxHeight: .infinity).layoutPriority(1)
-    }
-
     @ViewBuilder var currentPanel: some View {
         if let project = library.project {
             let saved = library.savedProjectStatus(for: project)
@@ -763,6 +764,15 @@ struct WorkspaceView: View {
                 }
                 .fixedSize()
                 .disabled(busy || queued || !hasEvidence || project.archived || model.managingProjects)
+                Button {
+                    do { conversation = try model.projectConversation(in: project) }
+                    catch { model.error = error.localizedDescription }
+                } label: {
+                    Label("Open Chat", systemImage: "bubble.left.and.text.bubble.right")
+                }
+                .fixedSize()
+                .disabled(project.archived || project.root == nil || model.managingProjects)
+                .help("Start a Codex chat with this project’s current references")
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 15)
@@ -883,57 +893,20 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 18) { Text("Add to project knowledge").font(.title2.bold()).foregroundStyle(Color.jrHeading); TextField("Note title", text: $noteTitle).textFieldStyle(.roundedBorder); TextEditor(text: $noteText).font(.body).border(Color.gray.opacity(0.2)); Text("Codex will organize this note in a new project chat, then remove the temporary text.").font(.caption).foregroundStyle(.secondary); HStack { Button("Cancel") { showNote = false }; Spacer(); Button("Organize note") { do { _ = try library.addText(title: noteTitle, text: noteText); showNote = false; noteTitle = ""; noteText = "" } catch { model.error = error.localizedDescription } }.buttonStyle(JRPrimaryButtonStyle()).disabled(noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) } }.padding(28).frame(width: 650, height: 480)
     }
     func chooseFiles() { guard let p = library.project else { return }; let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.canChooseDirectories = true; panel.prompt = "Import"; if panel.runModal() == .OK { model.importFiles(panel.urls, project: p) } }
-}
 
-private struct SidebarWork: View {
-    @ObservedObject var activity: ActivityStore
-    let note: AppModel.ProcessingActivity?
-    let recording: Bool
-    let disabled: Bool
-    let openNote: (KnowledgeJob) -> Void
-    let openActivity: (ActivityEntry) -> Void
-    let queueHelp: () -> String
-    @State private var help = ""
-
-    var body: some View {
-        if let note {
-            card(note.job.state == .complete ? "Finishing note" : "Organizing",
-                 detail: note.job.title, since: note.started) { openNote(note.job) }
-        } else if let entry = activity.live.first(where: { $0.state == .processing }) {
-            switch entry.destination {
-            case .report:
-                card("Updating report", detail: entry.projectName, since: entry.date) { openActivity(entry) }
-            case .repository:
-                let name = entry.title.components(separatedBy: " · ").dropFirst().joined(separator: " · ")
-                card("Checking repository", detail: name.isEmpty ? entry.projectName : name, since: entry.date) { openActivity(entry) }
-            case .note, nil:
-                card(recording ? "Recording" : "Organizing", detail: entry.title, since: entry.date) { openActivity(entry) }
-            }
+    private func saveHandoff(for project: MemoryProject) {
+        let name = project.name.components(separatedBy: CharacterSet(charactersIn: "/:").union(.newlines)).joined(separator: " ")
+        guard let url = ProjectExportPanel.destination(name: "\(String(name.prefix(100))) Handoff.md", title: "Save project handoff",
+                                                       message: "Includes saved project notes and their available source evidence.") else { return }
+        exportingHandoff = true
+        Task {
+            defer { exportingHandoff = false }
+            do {
+                let handoff = try library.handoff(for: project)
+                try ProjectExportPanel.checkDestination(url, knowledgeFolder: handoff.folder)
+                try await Task.detached(priority: .userInitiated) { try Disk.write(handoff.markdown(), url) }.value
+            } catch { model.error = error.localizedDescription }
         }
-    }
-
-    private func card(_ title: String, detail: String, since: Date, open: @escaping () -> Void) -> some View {
-        Button(action: open) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini).tint(.white)
-                    Text(title).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(since, style: .timer).monospacedDigit().lineLimit(1)
-                }.font(.caption.weight(.semibold))
-                Text(detail).font(.caption).lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 46)
-            .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .accessibilityHint("Opens the current activity")
-        .help(help)
-        .onHover { if $0 { help = queueHelp() } }
     }
 }
 

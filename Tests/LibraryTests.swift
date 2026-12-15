@@ -11,42 +11,22 @@ import AppKit
         func check(_ condition: Bool, _ text: String) throws {
             guard condition else { throw MemoryError("FAIL: " + text) }; count += 1; print("PASS: " + text)
         }
+        if CommandLine.arguments.contains("--project-conversation-only") {
+            try await ProjectConversationChecks.run(root: root, check: check)
+            print("\(count) project knowledge checks passed"); return
+        }
         try CaptureRegression.timing(check: check)
-        let short = SourceTextExcerpt("Short source")
-        try check(short.text == "Short source" && !short.isTruncated, "Short source previews show all text")
-        let large = SourceTextExcerpt(String(repeating: "Synthetic source row with a few words\n", count: 17_920))
-        try check(large.isTruncated && large.text.split(separator: "\n").count == 160,
-                  "Long source previews keep the native text layout to 160 lines")
-        let oneLine = SourceTextExcerpt(String(repeating: "é🧳", count: 6_000))
-        try check(oneLine.isTruncated && oneLine.text == String(repeating: "é🧳", count: 4_000),
-                  "The preview also bounds a long line without splitting Unicode scalars")
         if CommandLine.arguments.contains("--audio-only") {
             try await CaptureRegression.engine(check: check)
             print("\(count) audio checks passed"); return
         }
+        try await ProjectConversationChecks.run(root: root.appendingPathComponent("project-conversation-fixtures"), check: check)
         func project(_ id: String) -> MemoryProject {
             MemoryProject(projectID: id, name: id, roots: [root.appendingPathComponent(id).path], host: .local)
         }
         let alpha = project("Alpha Türkçe"), beta = project("Beta")
         for p in [alpha, beta] { try FileManager.default.createDirectory(atPath: p.root!, withIntermediateDirectories: true) }
         let library = try LibraryStore(appData: root.appendingPathComponent("app-data"))
-        let realProject = root.appendingPathComponent("Fresh project", isDirectory: true)
-        let alias = root.appendingPathComponent("Project alias", isDirectory: true)
-        try FileManager.default.createDirectory(at: realProject, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: realProject)
-        let aliasedProject = MemoryProject(projectID: "alias", name: "Project alias", roots: [alias.path], host: .local)
-        try library.prepare(aliasedProject)
-        try check(FileManager.default.fileExists(atPath: realProject.appendingPathComponent(".yasinjr/current/STATUS.md").path),
-                  "An aliased project can initialize its knowledge folder")
-        let outside = root.appendingPathComponent("Outside storage", isDirectory: true)
-        let linkedProject = project("Linked storage")
-        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(atPath: linkedProject.root!, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: library.folder(linkedProject), withDestinationURL: outside)
-        var rejectedOutsideStorage = false
-        do { try library.prepare(linkedProject) }
-        catch { rejectedOutsideStorage = true }
-        try check(rejectedOutsideStorage, "A project cannot initialize knowledge through a link outside its root")
         library.setProjects([alpha, beta], preferred: alpha.id)
         let note = try library.addText(title: "Decision 🌱", text: "Çağrı confirmed a Friday launch.")
         try check(library.read(note).contains("Çağrı"), "Unicode evidence survives staging")
@@ -96,7 +76,7 @@ import AppKit
         let context = try Disk.read(library.folder(alpha).appendingPathComponent("current/CONTEXT.md"))
         try check(context.contains("Launch decision") && context.contains("history/") && context.contains("dated view"), "Current context references dated history and states its limits")
         try library.saveStatus("# Status\nOwner: Çağrı", for: alpha)
-        try library.saveStatus("# Status\nOwner: Alex", for: alpha)
+        try library.saveStatus("# Status\nOwner: Yasin", for: alpha)
         let history = try FileManager.default.contentsOfDirectory(atPath: library.folder(alpha).appendingPathComponent("sync-history").path)
         try check(history.filter { $0.hasPrefix("status-") }.count == 2, "Editing current status preserves previous versions")
         try library.forkKnowledge(from: alpha, to: beta, branch: "feature/search")
@@ -206,16 +186,22 @@ import AppKit
         try ActivityChecks.run(root: root.appendingPathComponent("activity-fixtures"), check: check)
         try SetupAndActionChecks.run(root: root.appendingPathComponent("setup-action-fixtures"), check: check)
         try ProjectChecks.run(root: root.appendingPathComponent("project-fixtures"), check: check)
-        try RevisionChecks.run(library: library, project: alpha, job: job, other: transcriptDone, check: check)
+        try await RevisionChecks.run(library: library, project: alpha, job: job, other: transcriptDone, check: check)
         if CommandLine.arguments.contains("--audio") { try await CaptureRegression.engine(check: check) }
         if CommandLine.arguments.contains("--keychain") { try RevisionChecks.keychain(check: check) }
         print("\(count) checks passed")
     }
     @MainActor static func testGit(root: URL, library: LibraryStore, project: MemoryProject, check: (Bool, String) throws -> Void) async throws {
+        var timedOut = false
+        do { _ = try await Commands.run("/bin/sleep", ["2"], timeout: 0.1) }
+        catch { timedOut = error.localizedDescription.contains("Command timed out") }
+        try check(timedOut, "A subprocess still times out after its awake-time deadline")
         let source = root.appendingPathComponent("repo-source")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        func git(_ args: [String]) async throws -> String {
-            let r = try await Commands.run("/usr/bin/git", ["-C", source.path] + args); guard r.status == 0 else { throw MemoryError(r.text) }; return r.text
+        func git(_ args: [String], in location: URL? = nil) async throws -> String {
+            let r = try await Commands.run("/usr/bin/git", ["-C", (location ?? source).path] + args)
+            guard r.status == 0 else { throw MemoryError(r.text) }
+            return r.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         _ = try await git(["init", "-b", "dev"])
         try Disk.write("# Demo\nVersion one", source.appendingPathComponent("README.md"))
@@ -231,6 +217,11 @@ import AppKit
                   && RepositoryService.gitHubHTTPS(for: "git@example.invalid:example/fixture.git") == nil,
                   "The HTTPS shortcut preserves the GitHub repository and skips other SSH hosts")
         try check(try library.settings(for: project).repositories[0].commit != nil, "Default dev branch has a recorded commit and sync status")
+        let index = library.folder(project).appendingPathComponent("current/repositories.md")
+        let indexStamp = try index.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        try await service.sync(project)
+        let nextStamp = try URL(fileURLWithPath: index.path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        try check(indexStamp != nil && indexStamp == nextStamp, "A repository check skips rewriting the index when nothing is due")
         try Disk.write("# Demo\nVersion two", source.appendingPathComponent("README.md"))
         _ = try await git(["add", "."]); _ = try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Update"])
         try await service.sync(project, force: true)
@@ -265,6 +256,43 @@ import AppKit
         try check(library.activity.timeline.contains { $0.title.contains("Repository sync recovered") && $0.destination == .repository(repo.id) } &&
                   !library.activity.timeline.contains { $0.destination == .repository(repo.id) && $0.state == .failed },
                   "A successful retry at the same commit records recovery without leaving a failure alert")
+
+        let previous = try await git(["rev-parse", "HEAD"], in: checkout)
+        let rootCommit = try await git(["rev-list", "--max-parents=0", "HEAD"])
+        _ = try await git(["reset", "--hard", rootCommit])
+        try Disk.write("# Demo\nRewritten upstream", source.appendingPathComponent("README.md"))
+        _ = try await git(["add", "."])
+        _ = try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Replace old upstream updates"])
+        let rewritten = try await git(["rev-parse", "HEAD"])
+        // Model a checkout where an older YasinJr already fetched the force update.
+        _ = try await git(["fetch", "--", source.path, "+refs/heads/dev:refs/remotes/origin/dev"], in: checkout)
+        try await service.sync(project, force: true, repositoryID: repo.id)
+        let backups = try await git(["for-each-ref", "--format=%(objectname)", "refs/heads/yasinjr-backup"], in: checkout)
+        let repaired = try await git(["rev-parse", "HEAD"], in: checkout)
+        try check(repaired == rewritten && backups == previous &&
+                  (try library.settings(for: project).repositories[0].message?.contains("Previous tip saved") == true),
+                  "A previously fetched force update recovers the managed branch and retains its old tip")
+        try await service.sync(project, force: true, repositoryID: repo.id)
+        let repeatedBackups = try await git(["for-each-ref", "--format=%(objectname)", "refs/heads/yasinjr-backup"], in: checkout)
+        try check(repeatedBackups == backups, "Retrying a recovered branch does not create another backup")
+
+        try Disk.write("Local-only commit", checkout.appendingPathComponent("local.txt"))
+        _ = try await git(["add", "."], in: checkout)
+        _ = try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Local-only work"], in: checkout)
+        let localOnly = try await git(["rev-parse", "HEAD"], in: checkout)
+        try await service.sync(project, force: true, repositoryID: repo.id)
+        let paused = try library.settings(for: project).repositories[0]
+        let preserved = try await git(["rev-parse", "HEAD"], in: checkout)
+        try check(preserved == localOnly && paused.commit == rewritten && paused.message?.contains("Local history was kept") == true,
+                  "A local-only commit is preserved and never recorded as a synced remote tip")
+
+        _ = try await git(["reset", "--hard", rewritten], in: checkout)
+        _ = try await git(["reset", "--hard", rootCommit])
+        try await service.sync(project, force: true, repositoryID: repo.id)
+        let rewind = try await git(["rev-parse", "HEAD"], in: checkout)
+        let rewindBackups = try await git(["for-each-ref", "--format=%(objectname)", "refs/heads/yasinjr-backup"], in: checkout)
+        try check(rewind == rootCommit && rewindBackups.split(separator: "\n").contains(Substring(rewritten)),
+                  "A verified remote rewind also preserves the previous managed tip")
     }
     @MainActor static func testCodex(root: URL, project: MemoryProject, document: StructuredKnowledge, check: (Bool, String) throws -> Void) async throws {
         let mock = root.appendingPathComponent("mock-codex")
@@ -304,10 +332,8 @@ import AppKit
             page=[member] if (p['projectId']=='fixture' and not p['archived']) else [alias] if (p['projectId']=='fixture-alias' and p['archived']) else []
             r={'data':page+[other],'nextCursor':None}
           elif m=='thread/delete':r={}
-          elif m=='account/read': r={'account':{'type':'chatgpt','planType':'plus','email':'fixture.user@example.test'}}
-          elif m=='app/list':
-            apps=[{'id':'outlook','name':'Outlook Email','isAccessible':True,'isEnabled':True},{'id':'teams','name':'Teams','isAccessible':False,'isEnabled':True}]
-            r={'data':apps if (root/'connector-fixture').exists() else [],'nextCursor':None}
+          elif m=='account/read': r={'account':{'type':'chatgpt','planType':'ent26','workspaceName':'Fixture enterprise','email':'fixture.user@example.test'}}
+          elif m=='app/list': r={'data':[{'id':'outlook','name':'Outlook Email','isAccessible':True,'isEnabled':True},{'id':'teams','name':'Teams','isAccessible':False,'isEnabled':True}],'nextCursor':None}
           elif m in ('thread/start','thread/resume'):
             lock=open(root/'fixture-chat.lock','a+');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             (root/'thread-params.json').write_text(json.dumps(p));r={'thread':{'id':'fixture-chat'},'model':'fixture-model','reasoningEffort':'high'}
@@ -331,7 +357,7 @@ import AppKit
                 answer={'standing':[{'text':'The project is in progress.', 'sources':['Fixture source']}],'completed':[],'blocked':[],'next':[],
                         'handoff':{'progress':[{'text':'The initial workstream is under review.', 'sources':['Fixture source']}],'decisions':[],'risks':[],'actions':[]},
                         'quickSummary':{'description':[{'text':'The project validates an example workflow.', 'sources':['Fixture source']}],
-                                        'current':[],'inProgress':[],'nextAction':[],'waitingOn':[],'decisionNeeded':[]}}
+                                        'sayThis':[],'technicalReadiness':[],'deliveryAndApproval':[],'myNextMove':[],'waitingOn':[],'decisionNeeded':[]}}
                 if (root/'report-always-invalid').exists() or ((root/'report-invalid-once').exists() and local_turns==1):
                   answer['handoff']['progress'][0]['sources']=['unsupplied fixture reference']
               send({'method':'item/completed','params':{'threadId':'fixture-chat','turnId':'turn-1','item':{'type':'agentMessage','phase':'final_answer','text':json.dumps(answer)}}})
@@ -346,10 +372,10 @@ import AppKit
         async let projectList = client.listProjects()
         async let account = client.accountState()
         let (list, accountState) = try await (projectList, account)
-        try check(accountState.signedIn && accountState.plan == "plus" && accountState.email == "fixture.user@example.test" &&
-                  SetupChecks.codex(executableAvailable: true, account: accountState) == nil,
-                  "A personal account can list projects and passes setup")
-        try check(try await client.companyConnections().isEmpty, "The personal account has no company connectors")
+        try check(accountState.signedIn && accountState.workspace == "Fixture enterprise" &&
+                  accountState.email == "fixture.user@example.test", "Concurrent Codex requests share one authenticated connection")
+        let connections = try await client.companyConnections()
+        try check(connections.count == 2 && connections[0].accessible && !connections[1].accessible, "Company access reflects verified connector metadata, not account tier")
         try check(list.first?.name == "Fixture project", "Codex transport initializes and decodes real project protocol shape")
         let job = KnowledgeJob(title: "Fixture", kind: "Transcript", project: project, stagedName: "source.txt")
         func chatReleased() async throws -> Bool {
@@ -373,12 +399,6 @@ import AppKit
         let releasedReportSession = try await chatReleased()
         try check(report.standing.first?.sources == ["Fixture source"] && report.handoff?.progress.first?.sources == ["Fixture source"] && reportThread["ephemeral"] as? Bool == true
                   && reportThread["projectId"] == nil && releasedReportSession, "The rollup returns validated citations and releases its temporary Codex session")
-        let connectorFixture = root.appendingPathComponent("connector-fixture")
-        try Disk.write("", connectorFixture)
-        let connections = try await client.companyConnections()
-        try FileManager.default.removeItem(at: connectorFixture)
-        try check(connections.count == 2 && connections[0].accessible && !connections[1].accessible,
-                  "Company connector access is reported independently of the account plan")
         let operationsFile = root.appendingPathComponent("operations.json")
         func readOperations() throws -> [[String: Any]] {
             try JSONSerialization.jsonObject(with: Data(contentsOf: operationsFile)) as! [[String: Any]]

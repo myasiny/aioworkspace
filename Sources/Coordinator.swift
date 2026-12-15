@@ -34,7 +34,7 @@ import Speech
     @Published private(set) var managingProjects = false
     @Published var account: CodexAccountState?
     @Published var companyConnections: [CompanyConnection] = []
-    @Published var companyConnectionStatus = "Company search is off."
+    @Published var companyConnectionStatus = "Checking Codex connections…"
     @Published var checkingConnections = false
     @Published var modelCatalogs: [String: [AIModelInfo]] = [:]
     @Published var codexDefaults: [String: AIConfiguration] = [:]
@@ -57,6 +57,7 @@ import Speech
     private var queueTask: Task<Void, Never>?
     private var timer: Timer?
     private var fileTimer: Timer?
+    private var checkingFiles = false
     private var appSettingsStamp: Date?
     private var repositories: RepositoryService?
     private var capturePanel: CapturePanelController?
@@ -77,9 +78,9 @@ import Speech
             await checkSetup(prompt: true)
             locales = await SpeechTranscriber.supportedLocales.map(\.identifier).sorted()
             await refresh()
+            await refreshConnections()
             await syncChats()
             await syncChatNames()
-            await refreshConnections()
         }
         Task { await refreshAI(for: .local); await refreshUsage() }
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
@@ -90,7 +91,7 @@ import Speech
             }
         }
         fileTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.syncVisibleFiles() }
+            Task { @MainActor in await self?.syncVisibleFiles() }
         }
     }
     func checkSetup(prompt: Bool = false) async {
@@ -106,6 +107,7 @@ import Speech
                                        microphone: AVCaptureDevice.authorizationStatus(for: .audio),
                                        speechAvailable: speechAvailable, languageAvailable: locale != nil)
         let executableAvailable = (try? Commands.codexPath(override: settings.codexExecutable)) != nil
+        // Read the account independently of optional company connectors.
         let localHost = settings.hosts.first(where: \.isLocal) ?? .local
         let currentAccount = executableAvailable ? (try? await client(localHost).accountState()) : nil
         account = currentAccount
@@ -120,15 +122,22 @@ import Speech
             runQueue()
         }
     }
-    func syncVisibleFiles() {
-        guard !preview, let library else { return }
+    func syncVisibleFiles() async {
+        guard !preview, !checkingFiles, !managingProjects, let library else { return }
+        checkingFiles = true
+        defer { checkingFiles = false }
         do {
             let file = dataRoot.appendingPathComponent("settings.json")
-            let stamp = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            if let stamp, stamp != appSettingsStamp {
-                settings = try Disk.load(AppSettings.self, file); appSettingsStamp = stamp
+            let previousStamp = appSettingsStamp
+            let changed = try await Task.detached(priority: .utility) { () -> (Date, AppSettings)? in
+                guard let stamp = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                      stamp != previousStamp else { return nil }
+                return (stamp, try Disk.load(AppSettings.self, file))
+            }.value
+            if let (stamp, loaded) = changed, appSettingsStamp == previousStamp {
+                settings = loaded; appSettingsStamp = stamp
             }
-            if let project = library.project, try library.reloadFromDiskIfChanged(for: project) {
+            if let project = library.project, try await library.reloadInBackground(for: project), library.selectedID == project.id {
                 lastFileSync = Date()
                 if library.projectStatusNeedsUpdate(for: project, jobs: library.jobs, includeMissingSections: false) {
                     requestProjectStatus(project)
@@ -207,7 +216,7 @@ import Speech
         guard let library else { return }
         library.activity.report(.processing, in: project)
         do {
-            try library.reloadFromDiskIfChanged(for: project)
+            try await library.reloadInBackground(for: project)
             let jobs = try library.allJobs(for: project)
             let revision = library.projectStatusRevision(for: project, jobs: jobs)
             if !requested {
@@ -220,12 +229,16 @@ import Speech
             attemptedReportRevisions[project.id] = revision
             reportingProjectID = project.id
             defer { reportingProjectID = nil }
-            let evidence = try library.projectStatusEvidence(for: project)
+            let trackedActions = try library.actionSnapshot(for: project)
+            let evidence = try await Task.detached(priority: .utility) {
+                try library.projectStatusEvidence(for: project)
+            }.value
             if modelCatalogs[project.host.id] == nil { await refreshAI(for: project.host, cwd: project.root) }
             let configuration = AIConfiguration.effective(app: settings, project: try library.settings(for: project))
             try configuration.validate(models: modelCatalogs[project.host.id] ?? [], defaultModel: codexDefaults[project.host.id]?.model ?? "")
             let report = try await client(project.host).generateProjectStatus(for: project, evidence: evidence,
-                                                                             configuration: configuration, actionOwner: actionAssignee.name)
+                                                                             configuration: configuration, actionOwner: actionAssignee.name,
+                                                                             trackedActions: trackedActions)
             try Task.checkCancellation()
             let latestJobs = try library.allJobs(for: project)
             guard evidence.revision == library.projectStatusRevision(for: project, jobs: latestJobs) else {
@@ -292,24 +305,15 @@ import Speech
         settings.selectedProject = activeID; saveSettings()
     }
     func refreshConnections() async {
-        guard !preview else { return }
-        guard settings.useCompanyKnowledge else {
-            companyConnections = []
-            companyConnectionStatus = "Company search is off."
-            return
-        }
-        guard !checkingConnections, let host = settings.hosts.first(where: \.isLocal) else { return }
+        guard !preview, !checkingConnections, let host = settings.hosts.first(where: { $0.isLocal }) else { return }
         checkingConnections = true; defer { checkingConnections = false }
         do {
             let client = client(host)
-            let connections = try await client.companyConnections()
-            guard settings.useCompanyKnowledge else { return }
-            companyConnections = connections
+            account = try await client.accountState()
+            companyConnections = try await client.companyConnections()
             let count = companyConnections.filter { $0.accessible && $0.enabled }.count
             companyConnectionStatus = count > 0 ? "\(count) company connection\(count == 1 ? "" : "s") available in Codex" : "No verified company connections in this Codex client"
-        } catch {
-            if settings.useCompanyKnowledge { companyConnectionStatus = "Could not check company connections in Codex." }
-        }
+        } catch { companyConnectionStatus = "Company access not verified. Check your connections in Codex." }
     }
     func showCaptureControls() { if recorder.active { capturePanel?.show() } }
     func openCodex() {
@@ -363,13 +367,13 @@ import Speech
             (settings.autoProcess && job.state == .complete && job.cleanupPending)
     }
     func processingQueueHelp() -> String {
-        guard let library else { return "Open the current activity" }
+        guard let library else { return "Open the note in progress" }
         let queue = library.projects.filter { !$0.archived }.flatMap { project in
             ((try? library.allJobs(for: project)) ?? []).reversed().filter {
                 $0.id != processing?.job.id && noteIsQueued($0)
             }
         }
-        guard !queue.isEmpty else { return "Open the current activity. No notes queued." }
+        guard !queue.isEmpty else { return "Open the note in progress. No other notes queued." }
         let titles = queue.prefix(6).map { "\($0.project.name) · \($0.title)" }
         let extra = queue.count > titles.count ? "\nPlus \(queue.count - titles.count) more" : ""
         return "Queued notes\n" + titles.joined(separator: "\n") + extra
@@ -533,7 +537,7 @@ import Speech
                 catch {
                     job = try library.saveAttachment(job, reason: error.localizedDescription)
                     _ = try library.cleanupAttachment(job)
-                    try library.refreshContext(for: job.project)
+                    try await library.refreshContextInBackground(for: job.project)
                     status = "Saved \(job.title) as an attachment"
                     return
                 }
@@ -551,7 +555,7 @@ import Speech
                     images.append(root + "/.yasinjr/" + relative)
                 }
             }
-            try library.reloadFromDiskIfChanged(for: job.project)
+            try await library.reloadInBackground(for: job.project)
             let context = String(((try? Disk.read(library.folder(job.project).appendingPathComponent("current/CONTEXT.md"))) ?? "").prefix(60_000))
             let company = try companyContext(for: job.project)
             let prompt = """
@@ -564,7 +568,7 @@ import Speech
             Source chat: \(job.sourceChatID.map { "codex://threads/" + $0 } ?? "Not a chat import")
             If this is Codex chat evidence, summarize only the supplied new or revised excerpts. Distinguish user requests, research findings, assistant-reported work, and independently verified results. Do not treat an assistant claim as proof that code, files, settings, or a deployment actually changed. Do not invent attendees for a chat. Preserve source links. Do not promote historical findings or suggestions into current status without dated supporting evidence.
 
-            Write for a reader who wants an ADHD-friendly briefing: at most three TL;DR points, under 60 words total, followed by at most three concrete suggestions. Lead with the most useful result or change. Put the next action first in suggestions. Use active voice and simple tenses. Write one idea per sentence. Aim for 20 words per sentence. Use the same term for the same thing. If a blocker is unknown, say so. Suggestions are proposals, not agreed actions. Then produce a useful summary, highlights, a named attendee table (name, role, evidence), decisions, action items (task, owner, due, evidence), topic notes, open questions, source-supported current state, and caveats. Use Unknown for unspecified owners/dates/roles. Never invent attendees: audio channel names identify sources, not people. Empty arrays are appropriate when evidence is absent. Cite timestamps or page/section references in evidence fields. For diagrams supplied as images, describe relationships, components, and constraints in topics. Retain detailed technical facts and distinguish plans from confirmed decisions. Distinguish this source's date from today's status. Explicitly flag contradictions with previous context rather than silently choosing a winner. Do not overwrite or remove anything; the app handles storage. Return only the supplied JSON schema.
+            Write for a reader who wants an ADHD-friendly briefing: at most three TL;DR points, under 60 words total, followed by at most three concrete suggestions. Lead with the most useful result or change. Put the next action first in suggestions. Use active voice and simple tenses. Write one idea per sentence. Aim for 20 words per sentence. Use the same term for the same thing. If a blocker is unknown, say so. Suggestions are proposals, not agreed actions. Then produce a useful summary, highlights, a named attendee table (name, role, evidence), decisions, action items (task, owner, due, evidence), topic notes, open questions, source-supported current state, and caveats. Action items must be explicit requests or commitments established by this source. Use one short imperative per deliverable. Record completed, cancelled, or changed work in the summary or current state with the specific task, actor, and what changed. Do not repeat a suggestion or an already completed item as an action. Use Unknown for unspecified owners/dates/roles. Never invent attendees: audio channel names identify sources, not people. Empty arrays are appropriate when evidence is absent. Cite timestamps or page/section references in evidence fields. For diagrams supplied as images, describe relationships, components, and constraints in topics. Retain detailed technical facts and distinguish plans from confirmed decisions. Distinguish this source's date from today's status. Explicitly flag contradictions with previous context rather than silently choosing a winner. Do not overwrite or remove anything; the app handles storage. Return only the supplied JSON schema.
 
             <prior-project-context>
             \(context)
@@ -607,7 +611,13 @@ import Speech
         """
     }
     var actionAssignee: ActionAssignee {
-        ActionAssignee(override: settings.actionOwner, accountEmail: account?.email, macName: NSFullUserName())
+        actionAssignee(override: settings.actionOwner)
+    }
+
+    func actionAssignee(override: String) -> ActionAssignee {
+        let connected = account?.signedIn == true ? account : nil
+        return ActionAssignee(override: override, displayName: connected?.displayName, accountEmail: connected?.email,
+                              macName: NSFullUserName())
     }
 
     func resolveAction(_ action: ProjectAction, as outcome: ActionDisposition) throws {
@@ -665,6 +675,26 @@ import Speech
         }
         if !NSWorkspace.shared.open(route) { error = "Could not open a new chat in Codex." }
     }
+    func projectConversation(in project: MemoryProject) throws -> ProjectConversation {
+        guard !preview, !managingProjects, !project.archived, let library else {
+            throw MemoryError("This project is unavailable for chat.")
+        }
+        _ = try library.knowledgeFolder(for: project)
+        if project.host.isLocal, let root = project.root,
+           (try? URL(fileURLWithPath: root).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
+            throw MemoryError("Reconnect the project folder before opening a chat.")
+        }
+        let configuration = AIConfiguration.effective(app: settings, project: try library.settings(for: project))
+        let session = CodexClient(host: project.host, executableOverride: settings.codexExecutable)
+        let metadata = client(project.host)
+        return ProjectConversation(project: project, client: session, configuration: configuration, references: { chat in
+            try library.checkConversationOwner(chat, project: project)
+            try library.reloadFromDiskIfChanged(for: project)
+            return try library.projectConversationReferences(for: project)
+        }, ingest: { chat in
+            try await library.ingestProjectConversation(chat, project: project, client: metadata)
+        })
+    }
     func openProject(_ p: MemoryProject) {
         if p.host.isLocal, let path = p.root { Task { do { _ = try await Commands.run(try Commands.codexPath(override: settings.codexExecutable), ["app", path]) } catch { self.error = error.localizedDescription } } }
         else if let url = URL(string: "codex://") { NSWorkspace.shared.open(url) }
@@ -702,10 +732,11 @@ import Speech
                 var previewReport = report
                 previewReport.quickSummary = .init(
                     description: [.init(text: "Product intelligence brings calls, documents, and repository updates into one project workspace.", sources: [done.reference])],
-                    current: [.init(text: "The team agreed to run the pilot in one project.", sources: [done.reference])],
-                    inProgress: [.init(text: "Sam is preparing the pilot project and gathering reference documents.", sources: [done.reference])],
-                    nextAction: [.init(text: "Alex will choose the repository for the first pilot run.", sources: [done.reference])],
-                    waitingOn: [.init(text: "The team still needs to confirm which reference documents the pilot can use.", sources: [done.reference])],
+                    sayThis: [.init(text: "We agreed to start with one project. The next milestone is a pilot with real project material.", sources: [done.reference])],
+                    technicalReadiness: [.init(text: "The pilot will check that source links and project history are easy to find.", sources: [done.reference])],
+                    deliveryAndApproval: [.init(text: "Sam is preparing the pilot project and its reference documents.", sources: [done.reference])],
+                    myNextMove: [.init(text: "Choose the pilot repository.", sources: [done.reference])],
+                    waitingOn: [.init(text: "Confirmation of which company references the pilot can use.", sources: [done.reference])],
                     decisionNeeded: []
                 )
                 try library.saveProjectStatus(previewReport, evidence: evidence, for: p)

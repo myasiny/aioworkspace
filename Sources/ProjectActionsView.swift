@@ -40,20 +40,12 @@ struct ProjectActionsPopover: View {
     @State private var confirmation: String?
 
     private enum ActionFilter: String, CaseIterable {
-        case open = "Open", done = "Done", ignored = "Ignored"
-
-        var disposition: ActionDisposition? {
-            switch self {
-            case .open: nil
-            case .done: .done
-            case .ignored: .ignored
-            }
-        }
+        case open = "Open", closed = "Closed", ignored = "Ignored"
 
         var emptyMessage: String {
             switch self {
             case .open: "No open actions."
-            case .done: "No actions marked done."
+            case .closed: "No completed or cancelled actions."
             case .ignored: "No ignored actions."
             }
         }
@@ -148,7 +140,7 @@ struct ProjectActionsPopover: View {
     private var actionLists: some View {
         let visible = lists.filter { list in
             if let projectID { return list.id == projectID }
-            return count(in: list) > 0 || (filter == .open && list.blocked != nil && projectMatches(list))
+            return count(in: list) > 0
         }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 19) {
@@ -191,20 +183,6 @@ struct ProjectActionsPopover: View {
                         .help("Open project report from \(date.formatted(date: .abbreviated, time: .shortened))")
                 }
             }
-            if filter == .open, let current = list.current {
-                contextLine("Current", text: current, color: .jrBlue)
-            }
-            if filter == .open, let blocked = list.blocked {
-                contextLine("Blocked", text: blocked, color: .orange)
-            }
-        }
-    }
-
-    private func contextLine(_ label: String, text: String, color: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Text(label).font(.caption.weight(.semibold)).foregroundStyle(color)
-            Text(text).font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -215,28 +193,35 @@ struct ProjectActionsPopover: View {
                 .frame(width: 6, height: 6).padding(.top, 6).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(action.title).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                let kind = action.owner.isEmpty ? "Report priority" : "Assigned to you"
                 let date = resolution?.at.formatted(date: .abbreviated, time: .omitted)
                 let due = action.match.due.isEmpty ? nil : "Due \(action.due)"
-                let detail = [date ?? kind, due, action.evidenceCount > 1 ? "\(action.evidenceCount) sources" : nil].compactMap { $0 }
+                let detail = [resolution?.outcome.label, date ?? due].compactMap { $0 }
+                if let reason = resolution?.reason {
+                    Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 8) {
-                    Text(detail.joined(separator: " · ")).foregroundStyle(.secondary).lineLimit(1)
+                    if !detail.isEmpty {
+                        Text(detail.joined(separator: " · ")).foregroundStyle(.secondary).lineLimit(1)
+                    }
                     Spacer(minLength: 4)
-                    Button(action.noteID == nil ? "Report" : "Note") { error = open(action) }
+                    Button(action.noteID == nil && resolution?.source != "Confirmed status" ? "Report" : "Source") { error = open(action) }
                         .buttonStyle(.link).help("Open the evidence for this action")
                     if let resolution {
                         Button("Reopen") {
                             update("Reopened this action.") { try reopen(resolution, action.project) }
                         }.buttonStyle(.bordered)
                     } else {
+                        Button(action.kept ? "Kept" : "Keep") {
+                            update("Kept this action open.") { try library.keepAction(action) }
+                        }.buttonStyle(.plain).disabled(action.kept)
                         Button("Ignore") {
                             update("Moved to Ignored. You can reopen it there.") { try resolve(action, .ignored) }
                         }.buttonStyle(.plain).help("Dismiss this action. It stays in Ignored until reopened.")
                         Button {
-                            update("Moved to Done. You can reopen it there.") { try resolve(action, .done) }
+                            update("Completed. You can reopen it in Closed.") { try resolve(action, .done) }
                         } label: {
-                            Label("Done", systemImage: "checkmark")
-                        }.buttonStyle(.bordered).help("Record completion. It stays in Done until reopened.")
+                            Label("Complete", systemImage: "checkmark")
+                        }.buttonStyle(.bordered).help("Record completion. You can reopen it in Closed.")
                     }
                 }.font(.caption).controlSize(.small)
             }
@@ -247,13 +232,14 @@ struct ProjectActionsPopover: View {
 
     private var footer: some View {
         let status = error ?? (readFailure ? "Some projects couldn’t be loaded." : confirmation)
-        return HStack(spacing: 8) {
-            Image(systemName: error != nil || readFailure ? "exclamationmark.circle" : "info.circle").accessibilityHidden(true)
-            Text(status ?? "Done records completion. Ignore dismisses an action. Both stay closed after new processing.")
-                .frame(maxWidth: .infinity, alignment: .leading)
+        return Group {
+            if let status {
+                Text(status)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18).padding(.vertical, 9)
+            }
         }
         .font(.caption).foregroundStyle(error != nil || readFailure ? Color.orange : .secondary)
-        .padding(.horizontal, 18).padding(.vertical, 9)
     }
 
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -269,7 +255,10 @@ struct ProjectActionsPopover: View {
         return actions.filter { !$0.owner.isEmpty } + actions.filter { $0.owner.isEmpty }
     }
     private func closedRows(in list: ProjectActionList) -> [(resolution: ActionResolution, action: ProjectAction)] {
-        list.closed.filter { $0.resolution.outcome == filter.disposition && (projectMatches(list) || matches($0.action)) }
+        list.closed.filter {
+            let ignored = $0.resolution.outcome == .ignored
+            return (filter == .ignored ? ignored : !ignored) && (projectMatches(list) || matches($0.action))
+        }
     }
     private func count(in list: ProjectActionList) -> Int {
         filter == .open ? openRows(in: list).count : closedRows(in: list).count
@@ -278,12 +267,13 @@ struct ProjectActionsPopover: View {
     private func reload() {
         let projects = library.projects.filter { !$0.archived }
         if !projects.contains(where: { $0.id == projectID }) { projectID = nil }
+        let previous = Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0) })
         var failed = false
         lists = projects.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map { project in
             do { return try library.projectActions(in: project, assignee: assignee) }
             catch {
                 failed = true
-                return ProjectActionList(project: project)
+                return previous[project.id] ?? ProjectActionList(project: project)
             }
         }
         readFailure = failed

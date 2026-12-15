@@ -8,6 +8,7 @@ struct ChatTurnReference: Codable, Hashable {
     var part: Int
 }
 struct ProjectChat: Identifiable {
+    static let conversationSource = "yasinjr-project-chat"
     var id: String
     var title: String
     var projectID: String?
@@ -18,12 +19,16 @@ struct ProjectChat: Identifiable {
     var active: Bool
     init(_ value: [String: Any], archived: Bool) throws {
         guard let id = value["id"] as? String, id.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else { throw MemoryError("Codex returned an invalid chat ID.") }
-        self.id = id; title = ChatMemory.redact(value["name"] as? String ?? "Untitled Codex chat")
+        let source = value["threadSource"] as? String
+        self.id = id
+        let preview = source == Self.conversationSource ? (value["preview"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(120)) } : nil
+        title = ChatMemory.redact(value["name"] as? String ?? preview ?? "Untitled Codex chat")
         projectID = value["projectId"] as? String; cwd = value["cwd"] as? String ?? ""
         updated = Date(timeIntervalSince1970: (value["updatedAt"] as? NSNumber)?.doubleValue ?? 0)
         self.archived = archived
         active = (value["status"] as? [String: Any])?["type"] as? String == "active"
-        generated = value["parentThreadId"] as? String != nil || [value["originator"], value["threadSource"]].contains { ($0 as? String)?.lowercased().hasPrefix("yasinjr") == true }
+        generated = value["parentThreadId"] as? String != nil || (source != Self.conversationSource &&
+            [value["originator"], value["threadSource"]].contains { ($0 as? String)?.lowercased().hasPrefix("yasinjr") == true })
     }
 }
 struct ChatTurnHead: Equatable {
@@ -68,14 +73,21 @@ struct CompletedChatTurn {
 enum ChatMemory {
     static func redact(_ text: String) -> String {
         var text = text
-        for pattern in [#"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"#, #"\bgithub_pat_[A-Za-z0-9_]{20,}\b"#, #"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b"#, #"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*"#, #"(?i)(?:password|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[\"']?\s*[:=]\s*[\"']?[^\s\"',;]{6,}"#] {
+        for pattern in [#"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"#, #"\bgithub_pat_[A-Za-z0-9_]{20,}\b"#, #"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b"#, #"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*"#, #"(?i)(?:password|api[_-]?key|access[_-]?token|client[_-]?secret)\s*[\"']?\s*[:=]\s*[\"']?[^\s\"',;]{6,}"#,
+                        #"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#,
+                        #"(?i)(https?://)[^/\s@]+:[^/\s@]+@"#] {
             text = text.replacingOccurrences(of: pattern, with: "[credential redacted]", options: .regularExpression)
         }
         return text
     }
     private static func path(_ value: String, local: Bool) -> String {
-        if local { return ProjectCatalog.localComparisonPath(value) }
-        return URL(fileURLWithPath: value).standardizedFileURL.path
+        var url = URL(fileURLWithPath: value).standardizedFileURL
+        guard local else { return url.path }
+        url = url.resolvingSymlinksInPath()
+        var probe = url
+        while !FileManager.default.fileExists(atPath: probe.path), probe.path != "/" { probe.deleteLastPathComponent() }
+        let sensitive = (try? probe.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? true
+        return sensitive ? url.path : url.path.lowercased()
     }
     static func project(for chat: ProjectChat, host: CodexHost, projects: [MemoryProject], desktop: [String: DesktopChatOwner] = [:]) -> MemoryProject? {
         let projects = projects.filter { $0.host.id == host.id }
@@ -289,6 +301,20 @@ extension LibraryStore {
         (try? Disk.read(folder(project).appendingPathComponent("current/chats.md"))) ?? "Codex chat activity has not been checked yet."
     }
     func saveChatReport(_ chats: [ProjectChat], for project: MemoryProject, waiting: Set<String> = [], failures: [String] = []) throws {
+        try writeChatReport(chats, for: project, waiting: waiting, failures: failures)
+        try refreshContext(for: project)
+        updateChatActivity(chats, for: project, failures: failures)
+    }
+
+    func saveChatReportInBackground(_ chats: [ProjectChat], for project: MemoryProject, waiting: Set<String>, failures: [String]) async throws {
+        try await Task.detached(priority: .utility) {
+            try self.writeChatReport(chats, for: project, waiting: waiting, failures: failures)
+        }.value
+        try await refreshContextInBackground(for: project)
+        updateChatActivity(chats, for: project, failures: failures)
+    }
+
+    private nonisolated func writeChatReport(_ chats: [ProjectChat], for project: MemoryProject, waiting: Set<String>, failures: [String]) throws {
         let jobs = try allJobs(for: project)
         var text = "## Codex chat activity\n\nChecked: \(Date().ISO8601Format())\n\nCompleted messages feed dated knowledge notes after two quiet minutes. This activity report does not establish current facts or completed actions.\n"
         if !failures.isEmpty { text += "\nSync incomplete. Retry is automatic; existing evidence is kept.\n" + failures.map { "- " + $0 }.joined(separator: "\n") + "\n" }
@@ -302,7 +328,10 @@ extension LibraryStore {
             let deferred = waiting.contains(chat.id) ? " · waiting for chat to settle" : ""
             text += "\n- [\(title)](codex://threads/\(chat.id))\(chat.archived ? " · archived" : "") · last activity \(chat.updated.ISO8601Format())\(deferred) · \(ready) notes ready, \(pending) pending, \(failed) need retry.\n"
         }
-        try Disk.write(text, folder(project).appendingPathComponent("current/chats.md")); try refreshContext(for: project)
+        try Disk.write(text, folder(project).appendingPathComponent("current/chats.md"))
+    }
+
+    private func updateChatActivity(_ chats: [ProjectChat], for project: MemoryProject, failures: [String]) {
         if failures.isEmpty { recordChatActivity(chats.filter { !$0.archived }.map(\.updated).max(), for: project) }
         if selectedID == project.id { objectWillChange.send() }
     }
@@ -337,7 +366,7 @@ struct ChatSyncResult: Equatable {
 }
 
 @MainActor enum ChatSync {
-    static let quietPeriod: TimeInterval = 120
+    nonisolated static let quietPeriod: TimeInterval = 120
 
     private static func isQuiet(_ chat: ProjectChat, turn: ChatTurnHead? = nil, observedIdle: Date? = nil, at now: Date) -> Bool {
         let activity = max(chat.updated, turn?.activity ?? .distantPast, observedIdle ?? .distantPast)
@@ -411,7 +440,7 @@ struct ChatSyncResult: Equatable {
             catch { failures[project.id, default: []].append("Chat \(chat.id): \(error.localizedDescription)") }
         }
         for project in enabled {
-            try library.saveChatReport(matched[project.id] ?? [], for: project, waiting: waiting[project.id] ?? [],
+            try await library.saveChatReportInBackground(matched[project.id] ?? [], for: project, waiting: waiting[project.id] ?? [],
                                        failures: failures[project.id] ?? [])
         }
         if !failures.isEmpty { throw MemoryError("Some Codex chats could not be imported; see the project's chat activity report. Imported sources are kept for processing.") }

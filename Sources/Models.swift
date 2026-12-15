@@ -120,7 +120,7 @@ struct AppSettings: Codable, Equatable {
     var autoProcess = true
     var codexExecutable = ""
     var syncFrequency: SyncFrequency = .hourly
-    var useCompanyKnowledge = false
+    var useCompanyKnowledge = true
     var includeCodexChats = true
     var aiModel = ""
     var aiEffort = ""
@@ -137,7 +137,7 @@ struct AppSettings: Codable, Equatable {
         autoProcess = try c.decodeIfPresent(Bool.self, forKey: .autoProcess) ?? true
         codexExecutable = try c.decodeIfPresent(String.self, forKey: .codexExecutable) ?? ""
         syncFrequency = try c.decodeIfPresent(SyncFrequency.self, forKey: .syncFrequency) ?? .hourly
-        useCompanyKnowledge = try c.decodeIfPresent(Bool.self, forKey: .useCompanyKnowledge) ?? false
+        useCompanyKnowledge = try c.decodeIfPresent(Bool.self, forKey: .useCompanyKnowledge) ?? true
         includeCodexChats = try c.decodeIfPresent(Bool.self, forKey: .includeCodexChats) ?? true
         aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel) ?? ""
         aiEffort = try c.decodeIfPresent(String.self, forKey: .aiEffort) ?? ""
@@ -157,6 +157,7 @@ struct CodexAccountState: Equatable {
     var signedIn: Bool
     var requiresSignIn = true
     var email: String? = nil
+    var displayName: String? = nil
 }
 
 enum JobState: String, Codable { case recording, pending, processing, failed, complete, attached }

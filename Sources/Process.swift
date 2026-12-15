@@ -17,11 +17,17 @@ enum Commands {
         environment.forEach { env[$0] = $1 }; process.environment = env
         let output = Pipe(), stdin = Pipe(); process.standardOutput = output; process.standardError = output; process.standardInput = stdin
         let collector = CommandCollector()
-        output.fileHandleForReading.readabilityHandler = { handle in collector.append(handle.availableData) }
+        output.fileHandleForReading.readabilityHandler = { handle in
+            let bytes = handle.availableData
+            if bytes.isEmpty { handle.readabilityHandler = nil }
+            else { collector.append(bytes) }
+        }
         try process.run()
         if let input { try stdin.fileHandleForWriting.write(contentsOf: input) }; try? stdin.fileHandleForWriting.close()
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        // The Mac can wake for maintenance with the command still in flight.
+        let clock = SuspendingClock()
+        let deadline = clock.now.advanced(by: .seconds(timeout))
+        while process.isRunning && clock.now < deadline { Thread.sleep(forTimeInterval: 0.05) }
         if process.isRunning {
             process.terminate()
             DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }

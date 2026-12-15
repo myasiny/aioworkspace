@@ -11,11 +11,12 @@ import AppKit
     @Published var error: String?
     @Published private var localProjectUpdates: [String: Date] = [:]
     @Published private var chatProjectUpdates: [String: Date] = [:]
-    let appData: URL
+    nonisolated let appData: URL
     let activity: ActivityStore
     var onQueue: (() -> Void)?
     private var recoveredProjects: Set<String> = []
-    private var diskSignatures: [String: String] = [:]
+    private var diskSignatures: [String: [URL: FileStamp]] = [:]
+    private let contextWriter = ContextWriter()
     var project: MemoryProject? { projects.first { $0.id == selectedID } }
     var items: [KnowledgeJob] { jobs }
     var projectsByRecency: [MemoryProject] {
@@ -43,13 +44,13 @@ import AppKit
         try FileManager.default.createDirectory(at: appData, withIntermediateDirectories: true)
         activity = ActivityStore(file: appData.appendingPathComponent("activity.json"))
     }
-    func folder(_ p: MemoryProject) -> URL {
+    nonisolated func folder(_ p: MemoryProject) -> URL {
         if p.host.isLocal, let root = p.root { return URL(fileURLWithPath: root).appendingPathComponent(".yasinjr", isDirectory: true) }
         return appData.appendingPathComponent("remote/\(p.host.id)/\(p.projectID)/.yasinjr", isDirectory: true)
     }
-    private static let emptyStatus = "# Current status\n\nNo curated status has been recorded yet. Read dated evidence and confirm decisions before treating them as current.\n"
+    private nonisolated static let emptyStatus = "# Current status\n\nNo curated status has been recorded yet. Read dated evidence and confirm decisions before treating them as current.\n"
 
-    func confirmedStatus(for project: MemoryProject) -> String? {
+    nonisolated func confirmedStatus(for project: MemoryProject) -> String? {
         let file = folder(project).appendingPathComponent("current/STATUS.md")
         guard let text = try? Disk.read(file), text != Self.emptyStatus else { return nil }
         return text.split(whereSeparator: \.isNewline)
@@ -61,11 +62,8 @@ import AppKit
         guard p.root != nil else { throw MemoryError("This Codex project has no folder. Add a root in Codex first.") }
         let dir = folder(p)
         if p.host.isLocal, let root = p.root {
-            let realRoot = URL(fileURLWithPath: root, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
-            let storage = realRoot.appendingPathComponent(dir.lastPathComponent, isDirectory: true)
-            guard storage.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(realRoot.path + "/") else {
-                throw MemoryError("The .yasinjr folder must be inside the project, not a link to another location.")
-            }
+            let realRoot = URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path + "/"
+            guard dir.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(realRoot) else { throw MemoryError("The .yasinjr folder must be inside the project, not a link to another location.") }
         }
         for sub in ["tmp", "history", "current", "repos", "sync-history"] { try FileManager.default.createDirectory(at: dir.appendingPathComponent(sub), withIntermediateDirectories: true) }
         let status = dir.appendingPathComponent("current/STATUS.md")
@@ -78,10 +76,10 @@ import AppKit
         let list = ProjectCatalog.unique(list)
         let dates = Dictionary(uniqueKeysWithValues: list.compactMap { project in jobUpdateDate(for: project).map { (project.id, $0) } })
         if dates != localProjectUpdates { localProjectUpdates = dates }
-        projects = list
+        if projects != list { projects = list }
         activity.setProjects(list)
         let next = list.first(where: { $0.includesRecord(preferred) })?.id ?? projectsByRecency.first(where: { !$0.archived })?.id
-        if next != selectedID || jobs.isEmpty { select(next) }
+        if next != selectedID { select(next) }
     }
     func select(_ id: String?) {
         selectedID = id
@@ -102,50 +100,132 @@ import AppKit
         let version = folder(p).appendingPathComponent("sync-history/status/\(hash).md")
         if !FileManager.default.fileExists(atPath: version.path) { try Disk.write(Disk.read(source), version) }
     }
-    private func diskSignature(_ p: MemoryProject, jobs: [KnowledgeJob]) -> String {
-        let dir = folder(p)
-        var files = [dir.appendingPathComponent("jobs.json"), dir.appendingPathComponent("project.json"), dir.appendingPathComponent("current/STATUS.md"), dir.appendingPathComponent("current/chats.md"), actionFile(for: p)]
-        for job in jobs where job.state == .complete { files += [historyURL(job).appendingPathComponent("notes.md"), historyURL(job).appendingPathComponent("knowledge.json")] }
-        return files.map { file in
-            let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-            return file.path + ":" + String(values?.contentModificationDate?.timeIntervalSince1970 ?? 0) + ":" + String(values?.fileSize ?? 0)
-        }.joined(separator: "|")
+    private struct FileStamp: Equatable {
+        let modified: Date?
+        let size: Int?
+
+        init(_ file: URL) {
+            let values = try? URL(fileURLWithPath: file.path).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            modified = values?.contentModificationDate
+            size = values?.fileSize
+        }
     }
-    @discardableResult func reloadFromDiskIfChanged(for p: MemoryProject, force: Bool = false) throws -> Bool {
-        var list = try allJobs(for: p)
-        let signature = diskSignature(p, jobs: list)
-        guard force || signature != diskSignatures[p.id] else { return false }
-        var changedMetadata = false
-        for i in list.indices where list[i].state == .complete {
-            let notes = historyURL(list[i]).appendingPathComponent("notes.md")
-            let json = historyURL(list[i]).appendingPathComponent("knowledge.json")
+
+    private struct NoteChange {
+        let job: KnowledgeJob
+        let regenerated: String?
+        let version: URL
+        let versionText: String?
+    }
+
+    private struct DiskChanges {
+        var stamps: [URL: FileStamp]
+        var records: [KnowledgeJob]
+        var notes: [NoteChange]
+        let statusVersion: (URL, String)?
+    }
+
+    private nonisolated func readDiskChanges(_ p: MemoryProject, previous: [URL: FileStamp]?, force: Bool) throws -> DiskChanges? {
+        let dir = folder(p)
+        let jobsFile = dir.appendingPathComponent("jobs.json")
+        let statusFile = dir.appendingPathComponent("current/STATUS.md")
+        let jobsStamp = FileStamp(jobsFile)
+        var records = try jobRecords(for: p)
+        var files = [dir.appendingPathComponent("project.json"), statusFile, dir.appendingPathComponent("current/chats.md"), actionFile(for: p), actionLedgerFile(for: p)]
+        for job in records where job.deletedAt == nil && job.state == .complete {
+            files += [historyURL(job).appendingPathComponent("notes.md"), historyURL(job).appendingPathComponent("knowledge.json")]
+        }
+        var stamps = [jobsFile: jobsStamp]
+        for file in files { stamps[file] = FileStamp(file) }
+        guard force || stamps != previous else { return nil }
+        var changes: [NoteChange] = []
+        for i in records.indices where records[i].deletedAt == nil && records[i].state == .complete {
+            var job = records[i]
+            let dir = historyURL(job)
+            let notes = dir.appendingPathComponent("notes.md")
+            let json = dir.appendingPathComponent("knowledge.json")
+            guard force || stamps[notes] != previous?[notes] || stamps[json] != previous?[json] else { continue }
             guard FileManager.default.fileExists(atPath: notes.path), FileManager.default.fileExists(atPath: json.path) else { continue }
             let notesHash = try Extraction.hash(notes), jsonHash = try Extraction.hash(json)
-            let notesChanged = list[i].notesHash != nil && list[i].notesHash != notesHash
-            let jsonChanged = list[i].structuredHash != nil && list[i].structuredHash != jsonHash
-            if notesChanged { list[i].notesEdited = true }
-            if jsonChanged, !notesChanged, list[i].notesEdited != true {
+            let notesChanged = job.notesHash != nil && job.notesHash != notesHash
+            let jsonChanged = job.structuredHash != nil && job.structuredHash != jsonHash
+            if notesChanged { job.notesEdited = true }
+            var regenerated: String?
+            if jsonChanged, !notesChanged, job.notesEdited != true {
                 let doc = try Disk.load(StructuredKnowledge.self, json); try doc.validate()
-                try Disk.write(doc.markdown(job: list[i]), notes)
+                regenerated = doc.markdown(job: job)
             }
-            if list[i].notesHash == nil, let doc = try? Disk.load(StructuredKnowledge.self, json) {
-                list[i].notesEdited = (try Disk.read(notes)) != doc.markdown(job: list[i])
+            if job.notesHash == nil, let doc = try? Disk.load(StructuredKnowledge.self, json) {
+                job.notesEdited = (try regenerated ?? Disk.read(notes)) != doc.markdown(job: job)
             }
-            let finalNotesHash = try Extraction.hash(notes)
-            let version = historyURL(list[i]).appendingPathComponent("versions/\(finalNotesHash).md")
-            if !FileManager.default.fileExists(atPath: version.path) { try Disk.write(Disk.read(notes), version) }
-            if list[i].notesHash != finalNotesHash || list[i].structuredHash != jsonHash {
-                list[i].notesHash = finalNotesHash; list[i].structuredHash = jsonHash
-                try Disk.save(list[i], historyURL(list[i]).appendingPathComponent("provenance.json")); changedMetadata = true
+            let finalNotesHash = regenerated.map { Extraction.hash(Data($0.utf8)) } ?? notesHash
+            let version = dir.appendingPathComponent("versions/\(finalNotesHash).md")
+            let versionText = FileManager.default.fileExists(atPath: version.path) ? nil : try regenerated ?? Disk.read(notes)
+            job.notesHash = finalNotesHash; job.structuredHash = jsonHash
+            if job != records[i] || versionText != nil {
+                records[i] = job
+                changes.append(NoteChange(job: job, regenerated: regenerated, version: version, versionText: versionText))
             }
         }
-        try snapshotStatus(p)
-        if changedMetadata { try saveJobs(p, list) }
-        else { activity.observeNotes(list, in: p) }
-        if p.id == selectedID { jobs = list; projectSettings = try settings(for: p); objectWillChange.send() }
-        try refreshContext(for: p)
+        var statusVersion: (URL, String)?
+        if (force || stamps[statusFile] != previous?[statusFile]), let text = try? Disk.read(statusFile) {
+            let version = dir.appendingPathComponent("sync-history/status/\(Extraction.hash(Data(text.utf8))).md")
+            if !FileManager.default.fileExists(atPath: version.path) { statusVersion = (version, text) }
+        }
+        return DiskChanges(stamps: stamps, records: records, notes: changes, statusVersion: statusVersion)
+    }
+
+    private func applyDiskChanges(_ input: DiskChanges, for p: MemoryProject) throws -> Bool {
+        var changes = input
+        let jobsFile = folder(p).appendingPathComponent("jobs.json")
+        // Revalidate the records and edited notes before applying an off-thread scan.
+        // An import or editor save can land while the scan is in flight.
+        guard FileStamp(jobsFile) == changes.stamps[jobsFile] else { return false }
+        for change in changes.notes {
+            let dir = historyURL(change.job)
+            for file in [dir.appendingPathComponent("notes.md"), dir.appendingPathComponent("knowledge.json")]
+            where FileStamp(file) != changes.stamps[file] { return false }
+        }
+        let list = changes.records.filter { $0.deletedAt == nil }
+        for change in changes.notes {
+            let dir = historyURL(change.job)
+            if let text = change.regenerated {
+                let file = dir.appendingPathComponent("notes.md")
+                try Disk.write(text, file)
+                changes.stamps[file] = FileStamp(file)
+            }
+            if let text = change.versionText { try Disk.write(text, change.version) }
+            try Disk.save(change.job, dir.appendingPathComponent("provenance.json"))
+        }
+        if let (file, text) = changes.statusVersion { try Disk.write(text, file) }
+        if !changes.notes.isEmpty {
+            try saveJobRecords(changes.records, in: p)
+            changes.stamps[jobsFile] = FileStamp(jobsFile)
+        } else { activity.observeNotes(list, in: p) }
+        if p.id == selectedID { jobs = list; projectSettings = try settings(for: p) }
         actionRevision += 1
-        diskSignatures[p.id] = diskSignature(p, jobs: list)
+        diskSignatures[p.id] = changes.stamps
+        return true
+    }
+
+    @discardableResult func reloadFromDiskIfChanged(for p: MemoryProject, force: Bool = false) throws -> Bool {
+        guard let changes = try readDiskChanges(p, previous: diskSignatures[p.id], force: force),
+              try applyDiskChanges(changes, for: p) else { return false }
+        try refreshContext(for: p)
+        return true
+    }
+
+    @discardableResult func reloadInBackground(for p: MemoryProject) async throws -> Bool {
+        let previous = diskSignatures[p.id]
+        guard let changes = try await Task.detached(priority: .utility, operation: {
+            try self.readDiskChanges(p, previous: previous, force: false)
+        }).value, diskSignatures[p.id] == previous, try applyDiskChanges(changes, for: p) else { return false }
+        let applied = diskSignatures[p.id]
+        do { try await refreshContextInBackground(for: p) }
+        catch {
+            if diskSignatures[p.id] == applied { diskSignatures[p.id] = previous }
+            throw error
+        }
         return true
     }
     func recoverInterruptedJobs(for p: MemoryProject) throws {
@@ -171,14 +251,14 @@ import AppKit
         else { activity.observeNotes(list, in: p) }
         if let settings = try? settings(for: p) { activity.observeRepositories(settings.repositories, in: p) }
     }
-    private func jobRecords(for p: MemoryProject) throws -> [KnowledgeJob] {
+    private nonisolated func jobRecords(for p: MemoryProject) throws -> [KnowledgeJob] {
         let url = folder(p).appendingPathComponent("jobs.json")
         return FileManager.default.fileExists(atPath: url.path) ? try Disk.load([KnowledgeJob].self, url) : []
     }
-    func allJobs(for p: MemoryProject) throws -> [KnowledgeJob] {
+    nonisolated func allJobs(for p: MemoryProject) throws -> [KnowledgeJob] {
         try jobRecords(for: p).filter { $0.deletedAt == nil }
     }
-    func deletedNotes(for p: MemoryProject) throws -> [KnowledgeJob] {
+    nonisolated func deletedNotes(for p: MemoryProject) throws -> [KnowledgeJob] {
         try jobRecords(for: p).filter { $0.deletedAt != nil }
     }
     func saveJobs(_ p: MemoryProject, _ jobs: [KnowledgeJob]) throws {
@@ -248,7 +328,7 @@ import AppKit
             try trash(file)
         }
     }
-    func settings(for p: MemoryProject) throws -> ProjectSettings {
+    nonisolated func settings(for p: MemoryProject) throws -> ProjectSettings {
         let path = folder(p).appendingPathComponent("project.json")
         return FileManager.default.fileExists(atPath: path.path) ? try Disk.load(ProjectSettings.self, path) : ProjectSettings()
     }
@@ -259,7 +339,7 @@ import AppKit
     }
     func stageURL(_ job: KnowledgeJob) -> URL { folder(job.project).appendingPathComponent("tmp/\(job.id)/\(job.stagedName)") }
     func extractedURL(_ job: KnowledgeJob) -> URL { folder(job.project).appendingPathComponent("tmp/\(job.id)/extracted.md") }
-    func historyURL(_ job: KnowledgeJob) -> URL { folder(job.project).appendingPathComponent("history/\(job.id)") }
+    nonisolated func historyURL(_ job: KnowledgeJob) -> URL { folder(job.project).appendingPathComponent("history/\(job.id)") }
     @discardableResult func addText(title: String, text: String, kind: String = "Note", in target: MemoryProject? = nil) throws -> KnowledgeJob {
         guard let p = target ?? project else { throw MemoryError("Select a Codex project first.") }
         try prepare(p)
@@ -336,7 +416,7 @@ import AppKit
         }
         return (jobs, issues)
     }
-    func attachmentURL(_ job: KnowledgeJob) -> URL {
+    nonisolated func attachmentURL(_ job: KnowledgeJob) -> URL {
         historyURL(job).appendingPathComponent("attachment/\(job.stagedName)")
     }
     func sourceURL(_ job: KnowledgeJob) -> URL {
@@ -396,7 +476,7 @@ import AppKit
         if job.state == .attached { return job.extractionNotice ?? "Saved as a reference attachment." }
         return (try? Extraction.readableText(path)) ?? "Use Show source in Finder to inspect this file."
     }
-    func status(_ p: MemoryProject) -> String { (try? Disk.read(folder(p).appendingPathComponent("current/STATUS.md"))) ?? "# Current status\n\nAdd dated goals, confirmed decisions, and next actions.\n" }
+    nonisolated func status(_ p: MemoryProject) -> String { (try? Disk.read(folder(p).appendingPathComponent("current/STATUS.md"))) ?? "# Current status\n\nAdd dated goals, confirmed decisions, and next actions.\n" }
     func saveStatus(_ text: String, for p: MemoryProject) throws {
         let old = status(p)
         let file = "status-\(UUID().uuidString).md"
@@ -463,8 +543,23 @@ import AppKit
         job = try cleanup(job); try update(job)
     }
     func refreshContext(for p: MemoryProject) throws {
-        try refreshBriefing(for: p)
-        let complete = try allJobs(for: p).filter { $0.state == .complete }.sorted { $0.created > $1.created }
+        let current = folder(p).appendingPathComponent("current", isDirectory: true)
+        let revision = contextWriter.begin(in: current)
+        try writeContext(for: p, in: current, revision: revision)
+    }
+
+    func refreshContextInBackground(for p: MemoryProject) async throws {
+        let current = folder(p).appendingPathComponent("current", isDirectory: true)
+        let revision = contextWriter.begin(in: current)
+        try await Task.detached(priority: .utility) {
+            try self.writeContext(for: p, in: current, revision: revision)
+        }.value
+    }
+
+    private nonisolated func writeContext(for p: MemoryProject, in current: URL, revision: UUID) throws {
+        let jobs = try allJobs(for: p)
+        let briefing = try briefingMarkdown(jobs: jobs)
+        let complete = jobs.filter { $0.state == .complete }.sorted { $0.created > $1.created }
         var text = "# \(p.name) — project context\n\nUpdated: \(Date().ISO8601Format())\nCodex project: \(p.projectID)\nProject status report: current/PSR.md\nDetailed handoff: current/HANDOFF.md\nGenerated briefing: current/BRIEFING.md\n\n## Curated current status\n\n\(status(p))\n\n"
         let actions = p.host.isLocal ? try resolvedActionsMarkdown(for: p, limit: 30) : ""
         if !actions.isEmpty {
@@ -481,7 +576,7 @@ import AppKit
             if excerpt.count < body.count { text += "[Excerpt incomplete. Read the history file.]\n" }
         }
         if p.host.isLocal {
-            let attachments = try allJobs(for: p).filter { $0.state == .attached }
+            let attachments = jobs.filter { $0.state == .attached }
             if !attachments.isEmpty {
                 text += "\n## Reference attachments\n\nThese are saved files awaiting interpretation.\n"
                 for job in attachments.prefix(50) {
@@ -495,7 +590,7 @@ import AppKit
         }
         let repos = folder(p).appendingPathComponent("current/repositories.md")
         if FileManager.default.fileExists(atPath: repos.path) { text += "\n## Repositories\n\n" + (try Disk.read(repos)) }
-        try Disk.write(text, folder(p).appendingPathComponent("current/CONTEXT.md"))
+        try contextWriter.save(briefing: briefing, context: text, in: current, revision: revision)
     }
     func forkKnowledge(from parent: MemoryProject, to child: MemoryProject, branch: String) throws {
         try prepare(child)
@@ -523,5 +618,25 @@ import AppKit
             text.replaceSubrange(start.lowerBound..<end.upperBound, with: block.trimmingCharacters(in: .whitespacesAndNewlines))
             if text != before { try Disk.write(text, url) }
         } else { try Disk.write(text + block, url) }
+    }
+}
+
+private final class ContextWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var revisions: [URL: UUID] = [:]
+
+    func begin(in directory: URL) -> UUID {
+        let revision = UUID()
+        lock.withLock { revisions[directory] = revision }
+        return revision
+    }
+
+    func save(briefing: String, context: String, in directory: URL, revision: UUID) throws {
+        try lock.withLock {
+            guard revisions[directory] == revision else { return }
+            // A scheduled refresh must not recreate a removed project directory.
+            try briefing.write(to: directory.appendingPathComponent("BRIEFING.md"), atomically: true, encoding: .utf8)
+            try context.write(to: directory.appendingPathComponent("CONTEXT.md"), atomically: true, encoding: .utf8)
+        }
     }
 }

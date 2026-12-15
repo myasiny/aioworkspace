@@ -24,12 +24,16 @@ import Foundation
         let identity = ActionAssignee(accountEmail: "rene.nunez@example.test", macName: "Local Fixture")
         let fallback = ActionAssignee(accountEmail: "account42@example.test", macName: "Local Fixture")
         let override = ActionAssignee(override: " Explicit Owner ", accountEmail: "rene.nunez@example.test")
+        let profile = ActionAssignee(displayName: "Renée Núñez", accountEmail: "account42@example.test", macName: "Local Fixture")
         try check(identity.name == "Rene Nunez" && identity.matches("René Núñez") &&
                   identity.matches("RENE.NUNEZ@example.test") && !identity.matches("Local Fixture") &&
                   !identity.matches("rene.nunez@other.test") &&
                   fallback.matches("Local Fixture") && fallback.matches("account42@example.test") &&
                   override.matches("Explicit Owner") && !override.matches("rene.nunez@example.test"),
                   "Action assignments use the Codex account dynamically with a Mac fallback and a settings override")
+        try check(profile.name == "Renée Núñez" && profile.accountName == profile.name && profile.matches("account42@example.test") &&
+                  identity.accountName == "Rene Nunez" && fallback.accountName == nil && override.accountName == "Rene Nunez",
+                  "The suggested name identifies the connected profile or email separately from the Mac fallback and an override")
 
         let library = try LibraryStore(appData: root.appendingPathComponent("app"))
         let a = MemoryProject(projectID: "alpha", name: "Alpha", roots: [root.appendingPathComponent("Alpha").path], host: .local)
@@ -207,5 +211,88 @@ import Foundation
         let tickets = try library.projectActions(in: b, assignee: assignee).open.filter { $0.text.contains("OPS-123") }
         try check(tickets.count == 1 && tickets[0].noteID == detailedNote.id && tickets[0].text == detailedTicket,
                   "The grouped ticket keeps the note that includes its review instructions")
+
+        try stableActions(in: root, check: check)
+    }
+
+    private static func stableActions(in root: URL, check: (Bool, String) throws -> Void) throws {
+        let project = MemoryProject(projectID: "stable", name: "Stable", roots: [root.appendingPathComponent("Stable").path], host: .local)
+        let library = try LibraryStore(appData: root.appendingPathComponent("stable-app"))
+        library.setProjects([project], preferred: project.id)
+        let assignee = ActionAssignee(override: "Yasin Yildirim")
+        let task = "Review Ganesh’s validation report and tell the team whether the results support STAGE planning."
+        let alternate = "Review Ganesh’s validation results and tell the team whether to proceed with STAGE planning."
+        try check(ActionMatch(task).matches(ActionMatch(alternate)), "The two recorded STAGE review wordings share one task identity")
+
+        let earlier = Date().addingTimeInterval(-3600)
+        let request = ProjectStatusEvidence.Source(id: "YJ-ASK", link: "", text: "Please review Ganesh’s validation report for STAGE planning.", date: earlier)
+        let first = ProjectStatusReport(standing: [], completed: [], blocked: [], next: [.init(text: task, sources: [request.id])])
+        func save(_ report: ProjectStatusReport, sources: [ProjectStatusEvidence.Source]) throws {
+            try library.saveProjectStatus(report, evidence: ProjectStatusEvidence(revision: UUID().uuidString, sources: sources), for: project)
+        }
+        try save(first, sources: [request])
+        // Overwrite the report before anyone opens the checklist.
+        let empty = ProjectStatusReport(standing: [], completed: [], blocked: [], next: [], actionEvents: [])
+        try save(empty, sources: [request])
+        guard let original = try library.projectActions(in: project, assignee: assignee).open.first else {
+            throw MemoryError("The task disappeared when the new report omitted it.")
+        }
+        try library.keepAction(original)
+        let restarted = try LibraryStore(appData: library.appData)
+        restarted.setProjects([project], preferred: project.id)
+        let kept = try restarted.projectActions(in: project, assignee: assignee).open
+        try check(kept.count == 1 && kept[0].id == original.id && kept[0].title == original.title && kept[0].kept,
+                  "An omitted report task retains its wording, identity, and Keep selection after restart")
+
+        func event(_ kind: ProjectActionEvent.Kind, source: ProjectStatusEvidence.Source, taskID: String = "",
+                   task: String = "", due: String = "", quote: String? = nil) -> ProjectActionEvent {
+            ProjectActionEvent(kind: kind, taskID: taskID, task: task, owner: "", due: due, source: source.id, quote: quote ?? source.text)
+        }
+        let due = ProjectStatusEvidence.Source(id: "YJ-DUE", link: "",
+                                               text: "Ganesh’s STAGE validation review is now due Friday.", date: Date().addingTimeInterval(2))
+        let unrelated = ProjectStatusEvidence.Source(id: "YJ-OTHER", link: "",
+                                                     text: "The Radar workbook import completed.", date: Date().addingTimeInterval(3))
+        let proposed = ProjectStatusEvidence.Source(id: "YJ-PLAN", link: "",
+                                                    text: "Ganesh’s STAGE validation review will be completed on Friday.", date: Date().addingTimeInterval(4))
+        let partial = ProjectStatusEvidence.Source(id: "YJ-PARTIAL", link: "",
+                                                   text: "Yasin completed Ganesh’s STAGE validation review.", date: Date().addingTimeInterval(4))
+        let suggestion = ProjectStatusEvidence.Source(id: "YJ-SUGGEST", link: "",
+                                                      text: "## Suggested next steps\n\nPlease review the gateway rollback plan.", date: Date().addingTimeInterval(4))
+        let actual = ProjectStatusEvidence.Source(id: "YJ-NEW", link: "",
+                                                  text: "Please review the airport load-test results.", date: Date().addingTimeInterval(4))
+        var update = empty
+        update.actionEvents = [
+            event(.changed, source: due, taskID: original.id, due: "Friday"),
+            event(.completed, source: unrelated, taskID: original.id),
+            event(.completed, source: proposed, taskID: original.id),
+            event(.completed, source: partial, taskID: original.id),
+            event(.newAsk, source: suggestion, task: "Review the gateway rollback plan", quote: "Please review the gateway rollback plan."),
+            event(.newAsk, source: actual, task: "Review the airport load-test results")
+        ]
+        try save(update, sources: [due, unrelated, proposed, partial, suggestion, actual])
+        let revised = try library.projectActions(in: project, assignee: assignee).open
+        try check(revised.count == 2 && revised.contains { $0.id == original.id && $0.kept && $0.due == "Friday" },
+                  "A documented reschedule updates the same kept task, unrelated progress and suggestions leave it open, and a distinct ask arrives")
+        let completion = ProjectStatusEvidence.Source(id: "YJ-COMPLETE", link: "",
+                                                       text: "Yasin completed Ganesh’s STAGE validation review and shared his recommendation with the team.",
+                                                       date: Date().addingTimeInterval(5))
+        update.actionEvents = [event(.completed, source: completion, taskID: original.id, quote: "Yasin completed the review."),
+                               event(.completed, source: completion, taskID: original.id)]
+        try save(update, sources: [completion])
+        try save(empty, sources: [completion])
+        let completed = try restarted.projectActions(in: project, assignee: assignee)
+        try check(completed.open.count == 1 && completed.closed.first?.resolution.reason == completion.text &&
+                  completed.closed.first?.resolution.source == completion.id && completed.closed.first?.resolution.outcome == .done,
+                  "Explicit completion closes the existing task and keeps its quoted source across later reports")
+        guard let airport = completed.open.first else { throw MemoryError("Missing new airport task") }
+        try library.resolveAction(airport, as: .ignored)
+        let airportAgain = ProjectStatusEvidence.Source(id: "YJ-REWORD", link: "",
+                                                         text: "Please check the airport load-test results.", date: Date().addingTimeInterval(6))
+        update.actionEvents = [event(.newAsk, source: airportAgain, task: "Check the airport load-test results")]
+        try save(update, sources: [airportAgain])
+        let final = try restarted.projectActions(in: project, assignee: assignee)
+        try check(final.open.isEmpty && final.closed.count == 2 &&
+                  final.closed.contains { $0.resolution.outcome == .ignored },
+                  "A reworded version of an ignored ask remains one closed task")
     }
 }

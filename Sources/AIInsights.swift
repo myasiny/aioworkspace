@@ -190,8 +190,8 @@ extension LibraryStore {
     func briefing(_ project: MemoryProject) -> String {
         (try? Disk.read(folder(project).appendingPathComponent("current/BRIEFING.md"))) ?? "No saved knowledge yet. Import a source or sync completed Codex chats."
     }
-    func refreshBriefing(for project: MemoryProject) throws {
-        let jobs = try allJobs(for: project).filter { $0.state == .complete }.sorted { $0.created > $1.created }
+    nonisolated func briefingMarkdown(jobs: [KnowledgeJob]) throws -> String {
+        let jobs = jobs.filter { $0.state == .complete }.sorted { $0.created > $1.created }
         let recent = jobs.prefix(5).map { job in
             let file = historyURL(job).appendingPathComponent("knowledge.json")
             let knowledge = job.notesEdited == true ? nil : try? Disk.load(StructuredKnowledge.self, file)
@@ -212,7 +212,7 @@ extension LibraryStore {
             if let id = job.threadID { text += "\n[Open notes chat](codex://threads/\(id))\n" }
             if let id = job.sourceChatID { text += "\n[Open source chat](codex://threads/\(id))\n" }
         }
-        try Disk.write(text, folder(project).appendingPathComponent("current/BRIEFING.md"))
+        return text
     }
     func enrichJobLabels(for project: MemoryProject) throws {
         var jobs = try allJobs(for: project); var changed = false

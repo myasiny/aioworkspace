@@ -32,11 +32,13 @@ enum CodexDesktopLink {
     private var messages: [String: String] = [:]
     private var initialized = false
     private var knowledgeThreadID: String?
+    private var conversationNotification: ((String, [String: Any]) -> Void)?
     private var execution = AIExecution()
     private var connectTask: Task<Void, Error>?
+    var isConnected: Bool { initialized && process?.isRunning == true }
     init(host: CodexHost, executableOverride: String = "") { self.host = host; self.executableOverride = executableOverride }
     func connect() async throws {
-        if initialized, process?.isRunning == true { return }
+        if isConnected { return }
         if let connectTask { try await connectTask.value; return }
         let task = Task { @MainActor in try await self.startConnection() }
         connectTask = task
@@ -73,20 +75,20 @@ enum CodexDesktopLink {
         process.terminationHandler = { [weak self] _ in DispatchQueue.main.async { guard let self, self.generation == generation else { return }; self.disconnected() } }
         self.process = process; stdin = input.fileHandleForWriting; readHandle = output.fileHandleForReading
         try process.run()
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"
-        _ = try await request("initialize", ["clientInfo": ["name": "yasinjr", "title": "YasinJr", "version": version], "capabilities": ["experimentalApi": true]])
+        _ = try await request("initialize", ["clientInfo": ["name": "yasinjr", "title": "YasinJr", "version": "0.5.4"], "capabilities": ["experimentalApi": true]])
         try send(["method": "initialized"])
         initialized = true
     }
     func close() { connectTask?.cancel(); connectTask = nil; generation += 1; readHandle?.readabilityHandler = nil; process?.terminationHandler = nil; process?.terminate(); process = nil; try? stdin?.close(); stdin = nil; buffer.removeAll(); completed.removeAll(); messages.removeAll(); disconnected() }
-    private func closeAndWait() async {
+    func closeAndWait() async {
         let child = process
         close()
         guard let child else { return }
         // Only wait for this client's own child. Never stop a shared Codex server.
         await Task.detached(priority: .utility) {
-            let deadline = Date().addingTimeInterval(2)
-            while child.isRunning && Date() < deadline { try? await Task.sleep(for: .milliseconds(25)) }
+            let clock = SuspendingClock()
+            let deadline = clock.now.advanced(by: .seconds(2))
+            while child.isRunning && clock.now < deadline { try? await clock.sleep(for: .milliseconds(25)) }
             if child.isRunning { kill(child.processIdentifier, SIGKILL) }
             child.waitUntilExit()
         }.value
@@ -107,7 +109,7 @@ enum CodexDesktopLink {
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             deadlines[id] = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(45))
+                try? await SuspendingClock().sleep(for: .seconds(45))
                 guard !Task.isCancelled, let self, let waiting = self.pending.removeValue(forKey: id) else { return }
                 self.deadlines.removeValue(forKey: id)
                 waiting.resume(throwing: MemoryError("Codex timed out during \(method). The source is retained."))
@@ -136,6 +138,7 @@ enum CodexDesktopLink {
                    let text = item["text"] as? String, item["phase"] as? String != "commentary" { messages[turn] = text }
                 if method == "thread/tokenUsage/updated", let usageThread = params["threadId"] as? String, usageThread == knowledgeThreadID, let usage = params["tokenUsage"] as? [String: Any], let total = usage["total"] as? [String: Any] { execution.usage = AITokenUsage(total) }
                 if method == "turn/completed", let turn = params["turn"] as? [String: Any], let id = turn["id"] as? String { completed[id] = turn }
+                conversationNotification?(method, params)
             }
         }
     }
@@ -158,7 +161,8 @@ enum CodexDesktopLink {
         let account = response["account"] as? [String: Any] ?? [:]
         return CodexAccountState(workspace: account["workspaceName"] as? String ?? "Codex", plan: account["planType"] as? String ?? "", signedIn: account["type"] is String,
                                  requiresSignIn: response["requiresOpenaiAuth"] as? Bool ?? true,
-                                 email: account["email"] as? String)
+                                 email: account["email"] as? String,
+                                 displayName: account["displayName"] as? String ?? account["name"] as? String)
     }
     func companyConnections() async throws -> [CompanyConnection] {
         try await connect()
@@ -378,22 +382,101 @@ enum CodexDesktopLink {
         let result = try await request("turn/start", params)
         guard let turn = result["turn"] as? [String: Any], let id = turn["id"] as? String else { throw MemoryError("Codex did not start the processing turn.") }
         try persistTurn(id)
-        let deadline = Date().addingTimeInterval(1800)
-        while Date() < deadline {
+        let text = try await waitForTurn(threadID: threadID, turnID: id)
+        guard let text else { throw MemoryError("Codex returned no structured result. The source is retained.") }
+        return text
+    }
+
+    private func waitForTurn(threadID: String, turnID: String) async throws -> String? {
+        let clock = SuspendingClock()
+        let deadline = clock.now.advanced(by: .seconds(1800))
+        defer { messages[turnID] = nil; completed[turnID] = nil }
+        while true {
             try Task.checkCancellation()
-            if let done = completed.removeValue(forKey: id) {
+            if let done = completed[turnID] {
                 guard done["status"] as? String == "completed" else {
-                    let details = (done["error"] as? [String: Any])?["message"] as? String ?? "Codex processing did not complete."
+                    let fallback = done["status"] as? String == "interrupted" ? "The response was stopped." : "Codex did not complete the turn."
+                    let details = (done["error"] as? [String: Any])?["message"] as? String ?? fallback
                     throw MemoryError(details)
                 }
-                guard let text = messages.removeValue(forKey: id) ?? finalText(done) else { throw MemoryError("Codex returned no structured result. The source is retained.") }
-                return text
+                return messages[turnID] ?? finalText(done)
             }
             guard process?.isRunning == true else { throw MemoryError("Codex disconnected; retry will recover its saved chat.") }
-            try await Task.sleep(for: .milliseconds(250))
+            guard clock.now < deadline else { break }
+            try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(250))))
         }
-        _ = try? await request("turn/interrupt", ["threadId": threadID, "turnId": id])
-        throw MemoryError("Knowledge processing exceeded 30 minutes. The source is retained for retry.")
+        try? await interruptTurn(threadID: threadID, turnID: turnID)
+        throw MemoryError("The Codex turn exceeded 30 minutes. The saved chat is retained.")
+    }
+    func interruptTurn(threadID: String, turnID: String) async throws {
+        _ = try await request("turn/interrupt", ["threadId": threadID, "turnId": turnID])
+    }
+
+    func openProjectConversation(in project: MemoryProject, configuration: AIConfiguration, resuming id: String? = nil) async throws -> ProjectChat {
+        guard let root = project.root, root.hasPrefix("/"), !project.archived else {
+            throw MemoryError("Open Chat requires an active project with a folder.")
+        }
+        try await connect()
+        var params: [String: Any] = [
+            "cwd": root, "sandbox": "read-only", "approvalPolicy": "never",
+            "config": configuration.configOverrides, "developerInstructions": ProjectConversation.instructions
+        ]
+        if !configuration.model.isEmpty { params["model"] = configuration.model }
+        if let id { params["threadId"] = id }
+        else {
+            params["projectId"] = project.projectID
+            params["ephemeral"] = false
+            params["historyMode"] = "legacy"
+            params["threadSource"] = ProjectChat.conversationSource
+        }
+        let response = try await request(id == nil ? "thread/start" : "thread/resume", params)
+        guard let value = response["thread"] as? [String: Any] else { throw MemoryError("Codex did not return the project chat.") }
+        let chat = try ProjectChat(value, archived: false)
+        guard let owner = chat.projectID, project.recordIDs.contains(owner), id == nil || chat.id == id else {
+            throw MemoryError("Codex could not confirm the chat belongs to this project.")
+        }
+        guard !chat.active else { throw MemoryError("This chat already has an active response in Codex.") }
+        return chat
+    }
+
+    func projectConversationTurn(chatID: String, text: String, references: String, configuration: AIConfiguration,
+                                 started: (String) -> Void, update: @escaping (String) -> Void) async throws -> String {
+        // Use the private conversation client only. Metadata and processing sessions have separate lifetimes.
+        var fragments: [String: String] = [:]
+        var commentary = Set<String>()
+        conversationNotification = { method, params in
+            guard params["threadId"] as? String == chatID else { return }
+            switch method {
+            case "item/started", "item/completed":
+                guard let item = params["item"] as? [String: Any], item["type"] as? String == "agentMessage",
+                      let itemID = item["id"] as? String else { return }
+                if item["phase"] as? String == "commentary" { commentary.insert(itemID); return }
+                if method == "item/completed", let text = item["text"] as? String { update(text) }
+            case "item/agentMessage/delta":
+                guard let itemID = params["itemId"] as? String, let delta = params["delta"] as? String,
+                      !commentary.contains(itemID) else { return }
+                fragments[itemID, default: ""] += delta
+                update(fragments[itemID] ?? "")
+            default: break
+            }
+        }
+        defer { conversationNotification = nil }
+        var params: [String: Any] = [
+            "threadId": chatID, "input": [["type": "text", "text": text]],
+            "additionalContext": ["yasinjr-project-knowledge": ["kind": "untrusted", "name": "YasinJr project references", "value": references]],
+            "approvalPolicy": "never", "sandboxPolicy": ["type": "readOnly", "networkAccess": false]
+        ]
+        if !configuration.model.isEmpty { params["model"] = configuration.model }
+        if !configuration.effort.isEmpty { params["effort"] = configuration.effort }
+        let response = try await request("turn/start", params)
+        guard let turn = response["turn"] as? [String: Any], let id = turn["id"] as? String else {
+            throw MemoryError("Codex did not acknowledge the message. Check the saved chat before sending it again.")
+        }
+        started(id)
+        guard let answer = try await waitForTurn(threadID: chatID, turnID: id), !answer.isEmpty else {
+            throw MemoryError("Codex completed the turn without a text response.")
+        }
+        return answer
     }
     private func finalText(_ turn: [String: Any]) -> String? {
         (turn["items"] as? [[String: Any]])?.last(where: { $0["type"] as? String == "agentMessage" && $0["phase"] as? String != "commentary" })?["text"] as? String
