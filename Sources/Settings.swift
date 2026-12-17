@@ -234,6 +234,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 13) {
                 Picker("Speech Language", selection: $appDraft.localeID) { ForEach(model.locales.isEmpty ? [appDraft.localeID] : model.locales, id: \.self) { locale in Text(Locale.current.localizedString(forIdentifier: locale) ?? locale).tag(locale) } }
                 Toggle("Include Mac Call Audio", isOn: $appDraft.includeCallAudio)
+                Toggle("Suggestions During Calls", isOn: $appDraft.liveCallSuggestions)
+                if appDraft.liveCallSuggestions {
+                    Text("New captures can send short transcript excerpts and matching project notes to Codex. Use Keep to include a suggestion in the transcript.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle("Create AI Notes After Capture or Import", isOn: $appDraft.autoProcess)
                 Toggle("Include Completed Codex Chats in Project Knowledge", isOn: $appDraft.includeCodexChats)
                 Text("Checks every minute while open. Imports completed messages and research results into dated notes; original chats stay in Codex. Existing knowledge is kept when disabled.").font(.caption).foregroundStyle(.secondary)

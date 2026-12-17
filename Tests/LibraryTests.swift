@@ -20,6 +20,38 @@ import AppKit
             try await CaptureRegression.engine(check: check)
             print("\(count) audio checks passed"); return
         }
+        let reader = CodexJSONLines()
+        var fragmentCount = reader.decode(Data("{\"result\":\"".utf8)).count
+        let chunk = Data(repeating: 97, count: 4096)
+        for _ in 0..<2048 { fragmentCount += reader.decode(chunk).count }
+        let replies = reader.decode(Data("\"}\ninvalid response\n{\"id\":2}\n".utf8))
+        try check(fragmentCount == 0 && replies.count == 2 && (replies[0]["result"] as? String)?.utf8.count == 8_388_608 &&
+                  replies[1]["id"] as? Int == 2, "Codex framing preserves a large fragmented reply and the following valid message")
+        let suggestions = LiveCallSuggestions()
+        let defaultSettings = try Disk.decoder.decode(AppSettings.self, from: Data("{}".utf8))
+        try check(!defaultSettings.liveCallSuggestions && !AppSettings().liveCallSuggestions,
+                  "Live call suggestions default off for new and existing settings")
+        var calls = 0
+        suggestions.begin { transcript in
+            calls += 1
+            guard transcript.contains("deployment") else { return nil }
+            return CallSuggestion(kind: .ask, text: "Which deployment is approved?", source: "STATUS")
+        }
+        suggestions.receive("Good morning, everyone.")
+        suggestions.receive("Which deployment has sign-off?")
+        for _ in 0..<30 where !suggestions.visible { try await Task.sleep(for: .milliseconds(100)) }
+        try check(calls == 1 && suggestions.visible && suggestions.current?.source == "STATUS",
+                  "A live speech cue produces one grounded card after the debounce")
+        if let suggestion = suggestions.current {
+            let recording = RecordingController()
+            recording.state = .recording
+            recording.setKept(suggestion, keep: true)
+            try check(recording.keptSuggestions == [suggestion], "Keep adds the suggestion to the capture’s saved selection")
+            recording.setKept(suggestion, keep: false)
+            try check(recording.keptSuggestions.isEmpty, "Undo removes a kept suggestion")
+        }
+        suggestions.end()
+        try check(!suggestions.visible && suggestions.history.isEmpty, "Closing capture clears the in-memory suggestion session")
         try await ProjectConversationChecks.run(root: root.appendingPathComponent("project-conversation-fixtures"), check: check)
         func project(_ id: String) -> MemoryProject {
             MemoryProject(projectID: id, name: id, roots: [root.appendingPathComponent(id).path], host: .local)
@@ -28,6 +60,28 @@ import AppKit
         for p in [alpha, beta] { try FileManager.default.createDirectory(atPath: p.root!, withIntermediateDirectories: true) }
         let library = try LibraryStore(appData: root.appendingPathComponent("app-data"))
         library.setProjects([alpha, beta], preferred: alpha.id)
+        let movable = try library.addText(title: "Move fixture", text: "Move evidence", in: alpha)
+        try library.pauseQueuedNote(movable)
+        let pausedClaim = try library.claimQueuedNote(movable.id, in: alpha, autoProcess: true, manualIDs: [movable.id])
+        try check(pausedClaim == nil, "A stopped pending note cannot be claimed even during automatic processing")
+        try await library.moveNote(movable, to: beta)
+        let moved = try library.allJobs(for: beta).first { $0.id == movable.id }
+        try check(try library.allJobs(for: alpha).isEmpty && moved?.state == .paused &&
+                  moved.map { library.read($0) } == "Move evidence", "Moving a stopped note keeps its ID, pause state, and source bytes")
+        if let moved {
+            let restart = try LibraryStore(appData: library.appData)
+            try restart.recoverInterruptedJobs(for: beta)
+            let claim = try restart.claimQueuedNote(moved.id, in: beta, autoProcess: true, manualIDs: [])
+            try check(claim == nil, "A stopped note remains stopped after reopening the library")
+            try restart.retry(moved)
+            let resumed = try restart.claimQueuedNote(moved.id, in: beta, autoProcess: true, manualIDs: [])
+            try check(resumed?.project.id == beta.id, "Resuming the moved note claims it in the destination project")
+            if var resumed {
+                resumed.state = .paused
+                try restart.update(resumed)
+                try restart.deleteNote(resumed) { try FileManager.default.removeItem(at: $0) }
+            }
+        }
         let note = try library.addText(title: "Decision 🌱", text: "Çağrı confirmed a Friday launch.")
         try check(library.read(note).contains("Çağrı"), "Unicode evidence survives staging")
         try check(library.stageURL(note).path.contains("Alpha Türkçe/.yasinjr/tmp/"), "Temporary source lives under its Codex project")
@@ -148,7 +202,18 @@ import AppKit
         try check(staged.count == 2 && staged.issues.isEmpty && imports.allSatisfy { $0.keepOriginal == true } &&
                   imports.contains { $0.title == "incoming/nested/data.zip" }, "Folder import includes nested files, skips hidden files and links, and keeps originals")
         guard let archivedFile = imports.first(where: { $0.title.hasSuffix("data.zip") }) else { throw MemoryError("Missing ZIP fixture.") }
-        let attachment = try library.saveAttachment(archivedFile, reason: "ZIP retained")
+        let paused = try library.claimQueuedNote(archivedFile.id, in: beta, autoProcess: false, manualIDs: [])
+        let claimed = try library.claimQueuedNote(archivedFile.id, in: beta, autoProcess: false, manualIDs: [archivedFile.id])
+        let duplicate = try library.claimQueuedNote(archivedFile.id, in: beta, autoProcess: true, manualIDs: [])
+        try check(paused == nil && claimed?.state == .processing && duplicate == nil,
+                  "Queue claims respect manual mode and persist ownership before another worker can start")
+        let reopened = try LibraryStore(appData: library.appData)
+        try reopened.recoverInterruptedJobs(for: beta)
+        let resumed = try reopened.claimQueuedNote(archivedFile.id, in: beta, autoProcess: true, manualIDs: [])
+        try check(resumed?.project.id == beta.id && FileManager.default.fileExists(atPath: library.stageURL(archivedFile).path),
+                  "An interrupted folder import is automatically reclaimable after restart in its original project")
+        guard let resumed else { throw MemoryError("Missing recovered ZIP fixture.") }
+        let attachment = try library.saveAttachment(resumed, reason: "ZIP retained")
         let savedHash = try Extraction.hash(library.sourceURL(attachment))
         try check(attachment.state == .attached && savedHash == attachment.originalHash &&
                   FileManager.default.fileExists(atPath: library.stageURL(attachment).path), "Attachment bytes and provenance are saved before staged data can be removed")
@@ -350,7 +415,10 @@ import AppKit
               send({'method':'thread/tokenUsage/updated','params':{'threadId':'fixture-chat','turnId':'turn-1','tokenUsage':{'total':{'inputTokens':80,'cachedInputTokens':20,'outputTokens':20,'reasoningOutputTokens':5,'totalTokens':100}}}})
               send({'method':'thread/tokenUsage/updated','params':{'threadId':'unrelated-chat','tokenUsage':{'total':{'totalTokens':999}}}})
               answer=result
-              if 'standing' in p['outputSchema']['properties']:
+              if 'quote' in p['outputSchema']['properties']:
+                answer={'kind':'ask','text':'Has the Friday deployment been approved?', 'source':'STATUS', 'quote':'The Friday deployment is proposed.'}
+                if (root/'unsupported-call-suggestion').exists(): answer['quote']='The Tuesday deployment is approved.'
+              elif 'standing' in p['outputSchema']['properties']:
                 local_turns=sum(item['method']=='turn/start' and item['pid']==os.getpid() for item in operations)
                 if (root/'report-rpc-failure').exists():
                   send({'id':i,'error':{'code':-32000,'message':'Fixture report service unavailable'}});continue
@@ -504,5 +572,18 @@ import AppKit
         let processorPID = operations.first(where: { $0["method"] as? String == "thread/start" })?["pid"] as? Int
         let metadataPID = operations.first(where: { $0["method"] as? String == "project/list" })?["pid"] as? Int
         try check(processorPID != nil && processorPID != metadataPID && operations.contains(where: { $0["method"] as? String == "thread/unsubscribe" }), "Chat sessions are isolated from the reusable project connection and unsubscribe before shutdown")
+        let projectEvidence = [CallReference(id: "STATUS", text: "The Friday deployment is proposed.")]
+        let live = CodexClient(host: .local, executableOverride: mock.path)
+        let suggestion = try await live.suggestDuringCall(transcript: "Which deployment is approved?", references: projectEvidence, configuration: AIConfiguration())
+        let liveParams = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("thread-params.json"))) as? [String: Any]
+        try check(suggestion?.source == "STATUS" && liveParams?["ephemeral"] as? Bool == true
+                  && liveParams?["approvalPolicy"] as? String == "never", "Live suggestions run in a dedicated ephemeral session with a supporting reference")
+        for _ in 0..<30 {
+            if try await chatReleased() { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try Disk.write("", root.appendingPathComponent("unsupported-call-suggestion"))
+        let unsupported = try await live.suggestDuringCall(transcript: "Which deployment is approved?", references: projectEvidence, configuration: AIConfiguration())
+        try check(unsupported == nil, "Live suggestions reject quotes missing from their cited source")
     }
 }

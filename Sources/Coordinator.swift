@@ -7,16 +7,22 @@ import Speech
 
 @MainActor final class AppModel: ObservableObject {
     @Published var library: LibraryStore?
-    @Published var settings = AppSettings()
+    @Published var settings = AppSettings() {
+        didSet { if oldValue.liveCallSuggestions && !settings.liveCallSuggestions { liveSuggestions.end() } }
+    }
     @Published var status = "Connecting to Codex…"
     @Published var error: String?
     @Published var refreshing = false
-    struct ProcessingActivity {
+    struct ProcessingActivity: Identifiable {
         let job: KnowledgeJob
         let started: Date
+        var id: String { job.id }
     }
-    @Published private(set) var processing: ProcessingActivity?
-    var processingTitle: String? { processing?.job.title }
+    @Published private(set) var processing: [ProcessingActivity] = []
+    var processingTitle: String? {
+        if processing.count > 1 { return "\(processing.count) notes" }
+        return processing.first?.job.title
+    }
     @Published var syncing = false
     @Published var importing = false
     @Published private(set) var syncingChats = false
@@ -27,7 +33,7 @@ import Speech
     @Published var showSetup = false
     @Published private(set) var setupIssues: [SetupIssue] = []
     @Published private(set) var checkingSetup = false
-    private var localCodexReady = false
+    @Published private var localCodexReady = false
     @Published var showNewProject = false
     @Published var splitSource: MemoryProject?
     @Published var projectToDelete: MemoryProject?
@@ -52,9 +58,14 @@ import Speech
     @Published var lastFileSync: Date?
     @Published var locales: [String] = ["en-US"]
     let recorder = RecordingController()
+    let liveSuggestions = LiveCallSuggestions()
     let dataRoot: URL
     private var clients: [String: CodexClient] = [:]
     private var queueTask: Task<Void, Never>?
+    private var queueNeedsScan = false
+    private var noteRetryAfter: [String: Date] = [:]
+    private var unsavedNoteOutcomes: [String: KnowledgeJob] = [:]
+    private let noteWorkerLimit = 2
     private var timer: Timer?
     private var fileTimer: Timer?
     private var checkingFiles = false
@@ -72,7 +83,7 @@ import Speech
             let store = try LibraryStore(appData: dataRoot); library = store; repositories = RepositoryService(library: store)
             store.onQueue = { [weak self] in self?.runQueue() }
         } catch { self.error = error.localizedDescription }
-        capturePanel = CapturePanelController(recorder: recorder)
+        capturePanel = CapturePanelController(recorder: recorder, suggestions: liveSuggestions)
         if preview { setupPreview(); return }
         Task {
             await checkSetup(prompt: true)
@@ -114,7 +125,7 @@ import Speech
         let codexIssue = SetupChecks.codex(executableAvailable: executableAvailable, account: currentAccount)
         if let codexIssue { issues.insert(codexIssue, at: 0) }
         let wasReady = localCodexReady
-        localCodexReady = codexIssue == nil
+        if localCodexReady != (codexIssue == nil) { localCodexReady = codexIssue == nil }
         setupIssues = issues
         if prompt && !issues.isEmpty { showSetup = true }
         if localCodexReady {
@@ -136,6 +147,7 @@ import Speech
             }.value
             if let (stamp, loaded) = changed, appSettingsStamp == previousStamp {
                 settings = loaded; appSettingsStamp = stamp
+                runQueue()
             }
             if let project = library.project, try await library.reloadInBackground(for: project), library.selectedID == project.id {
                 lastFileSync = Date()
@@ -214,6 +226,7 @@ import Speech
     }
     private func refreshProjectStatus(_ project: MemoryProject, requested: Bool) async {
         guard let library else { return }
+        defer { reportingProjectID = nil; runQueue() }
         library.activity.report(.processing, in: project)
         do {
             try await library.reloadInBackground(for: project)
@@ -227,8 +240,6 @@ import Speech
                 }
             }
             attemptedReportRevisions[project.id] = revision
-            reportingProjectID = project.id
-            defer { reportingProjectID = nil }
             let trackedActions = try library.actionSnapshot(for: project)
             let evidence = try await Task.detached(priority: .utility) {
                 try library.projectStatusEvidence(for: project)
@@ -316,6 +327,25 @@ import Speech
         } catch { companyConnectionStatus = "Company access not verified. Check your connections in Codex." }
     }
     func showCaptureControls() { if recorder.active { capturePanel?.show() } }
+    func startCapture() async {
+        guard recorder.state == .idle, let library, let project = library.project else { return }
+        if settings.liveCallSuggestions, !preview {
+            let configuration = AIConfiguration.effective(app: settings, project: (try? library.settings(for: project)) ?? ProjectSettings())
+            let executable = settings.codexExecutable
+            liveSuggestions.begin { transcript in
+                let references = try await Task.detached(priority: .utility) {
+                    try library.liveCallReferences(for: project, transcript: transcript)
+                }.value
+                guard !references.isEmpty else { return nil }
+                try Task.checkCancellation()
+                let client = CodexClient(host: project.host, executableOverride: executable, requestTimeout: .seconds(5))
+                return try await client.suggestDuringCall(transcript: transcript, references: references, configuration: configuration)
+            }
+        }
+        recorder.onFinalSpeech = { [weak self] text in self?.liveSuggestions.receive(text) }
+        await recorder.start(library: library, localeID: settings.localeID, callAudio: settings.includeCallAudio, title: "")
+        if recorder.state != .recording { liveSuggestions.end() }
+    }
     func openCodex() {
         if let p = library?.project { openProject(p) }
         else { Task { _ = try? await Commands.run(try Commands.codexPath(override: settings.codexExecutable), ["app"]) } }
@@ -350,7 +380,7 @@ import Speech
         await refresh(); library.select(library.projects.first(where: { ProjectCatalog.key($0) == key })?.id); saveSelection()
     }
     func projectActionBlocker(_ project: MemoryProject) -> String? {
-        if let processing, ProjectCatalog.key(processing.job.project) == ProjectCatalog.key(project) {
+        if processing.contains(where: { ProjectCatalog.key($0.job.project) == ProjectCatalog.key(project) }) {
             return "Wait for this project’s note to finish."
         }
         if reportingProjectID == project.id { return "Wait for this project’s report to finish." }
@@ -362,21 +392,23 @@ import Speech
         if let reason = projectActionBlocker(project) { throw MemoryError(reason) }
         managingProjects = true
     }
-    private func noteIsQueued(_ job: KnowledgeJob) -> Bool {
-        (job.state == .pending && (settings.autoProcess || manualNoteIDs.contains(job.id))) ||
-            (settings.autoProcess && job.state == .complete && job.cleanupPending)
-    }
-    func processingQueueHelp() -> String {
-        guard let library else { return "Open the note in progress" }
-        let queue = library.projects.filter { !$0.archived }.flatMap { project in
-            ((try? library.allJobs(for: project)) ?? []).reversed().filter {
-                $0.id != processing?.job.id && noteIsQueued($0)
-            }
+    func noteQueueStatus(for project: MemoryProject, jobs: [KnowledgeJob]) -> String? {
+        let pending = jobs.count { $0.state == .pending }
+        let running = processing.count { ProjectCatalog.key($0.job.project) == ProjectCatalog.key(project) }
+        let failed = jobs.count { $0.state == .failed }
+        let paused = jobs.count { $0.state == .paused }
+        guard pending + running + failed + paused > 0 else { return nil }
+        var parts: [String] = []
+        if running > 0 { parts.append("\(running) processing") }
+        if pending > 0 {
+            if project.archived { parts.append("\(pending) waiting · project archived") }
+            else if !settings.autoProcess { parts.append("\(pending) waiting for Create AI Notes") }
+            else if project.host.isLocal && !localCodexReady { parts.append("\(pending) waiting for Codex") }
+            else { parts.append("\(pending) queued") }
         }
-        guard !queue.isEmpty else { return "Open the note in progress. No other notes queued." }
-        let titles = queue.prefix(6).map { "\($0.project.name) · \($0.title)" }
-        let extra = queue.count > titles.count ? "\nPlus \(queue.count - titles.count) more" : ""
-        return "Queued notes\n" + titles.joined(separator: "\n") + extra
+        if failed > 0 { parts.append("\(failed) failed") }
+        if paused > 0 { parts.append("\(paused) paused") }
+        return parts.joined(separator: " · ")
     }
     func setArchived(_ p: MemoryProject, archived: Bool) async {
         do {
@@ -463,7 +495,30 @@ import Speech
         catch { self.error = error.localizedDescription }
     }
     func canDeleteNote(_ job: KnowledgeJob) -> Bool {
-        !managingProjects && job.state != .processing && job.state != .recording && processing?.job.id != job.id
+        !managingProjects && job.moveInProgress == nil && job.state != .processing && job.state != .recording && !processing.contains { $0.id == job.id }
+    }
+
+    func stopPendingNote(_ job: KnowledgeJob) {
+        guard canDeleteNote(job), let library else { return }
+        do { try library.pauseQueuedNote(job); manualNoteIDs.remove(job.id); runQueue() }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func moveNote(_ job: KnowledgeJob, to project: MemoryProject) async {
+        guard canDeleteNote(job), let library else { return }
+        do {
+            manualNoteIDs.remove(job.id)
+            try await library.moveNote(job, to: project)
+            let hasSourceEvidence = (try library.allJobs(for: job.project)).contains { $0.state == .complete }
+            if !hasSourceEvidence && library.confirmedStatus(for: job.project) == nil {
+                try library.clearProjectStatus(for: job.project)
+                requestedReports.removeValue(forKey: job.project.id)
+                library.activity.clearReportWork(in: job.project)
+                try await library.refreshContextInBackground(for: job.project)
+            } else { requestProjectStatus(job.project) }
+            requestProjectStatus(project)
+        } catch { self.error = error.localizedDescription }
+        runQueue()
     }
 
     func deleteNote(_ job: KnowledgeJob) {
@@ -471,6 +526,8 @@ import Speech
         do { try library.deleteNote(job) }
         catch { self.error = error.localizedDescription }
         manualNoteIDs.remove(job.id)
+        noteRetryAfter[job.id] = nil
+        unsavedNoteOutcomes[job.id] = nil
         if let remaining = try? library.allJobs(for: job.project), !remaining.contains(where: { $0.state == .complete }),
            library.confirmedStatus(for: job.project) == nil {
             requestedReports.removeValue(forKey: job.project.id)
@@ -481,9 +538,10 @@ import Speech
     }
 
     func retry(_ job: KnowledgeJob) {
-        guard let library else { return }
+        guard let library, !processing.contains(where: { $0.id == job.id }) else { return }
         do {
-            if !settings.autoProcess { manualNoteIDs.insert(job.id) }
+            noteRetryAfter[job.id] = nil
+            manualNoteIDs.insert(job.id)
             try library.retry(job)
         } catch {
             manualNoteIDs.remove(job.id)
@@ -491,43 +549,100 @@ import Speech
         }
     }
     func runQueue() {
-        guard queueTask == nil, !preview, !managingProjects, settings.autoProcess || !manualNoteIDs.isEmpty || !requestedReports.isEmpty else { return }
+        guard !preview, !managingProjects, settings.autoProcess || !manualNoteIDs.isEmpty || !requestedReports.isEmpty else { return }
+        queueNeedsScan = true
+        guard queueTask == nil else { return }
         queueTask = Task { [weak self] in
-            guard let self, let library = self.library else { return }
+            guard let self else { return }
             defer { self.queueTask = nil }
-            while !Task.isCancelled, !managingProjects {
-                let projects = library.projects.filter { !$0.archived && (!$0.host.isLocal || self.localCodexReady) }
-                let next = projects.lazy.compactMap { project in
-                    (try? library.allJobs(for: project))?.last(where: self.noteIsQueued)
-                }.first
-                if let next {
-                    manualNoteIDs.remove(next.id)
-                    await self.process(next)
-                    continue
-                }
-                guard !recorder.active,
-                      let project = projects.first(where: { self.requestedReports[$0.id] != nil }),
-                      let requested = requestedReports.removeValue(forKey: project.id) else { break }
-                await self.refreshProjectStatus(project, requested: requested)
+            while self.queueNeedsScan, !self.managingProjects {
+                self.queueNeedsScan = false
+                await self.scheduleQueue()
             }
         }
+    }
+    private func scheduleQueue() async {
+        guard let library else { return }
+        let now = Date()
+        noteRetryAfter = noteRetryAfter.filter { $0.value > now }
+        for (id, job) in unsavedNoteOutcomes where noteRetryAfter[id] == nil {
+            do {
+                try library.update(job)
+                unsavedNoteOutcomes[id] = nil
+            } catch { noteRetryAfter[id] = now.addingTimeInterval(30) }
+        }
+        let projects = library.projects.filter { !$0.archived && (!$0.host.isLocal || localCodexReady) }
+        let autoProcess = settings.autoProcess
+        let manualIDs = manualNoteIDs
+        let scan = await Task.detached(priority: .utility) {
+            var candidates: [KnowledgeJob] = []
+            var failures: [String] = []
+            for project in projects {
+                do {
+                    let jobs = try library.allJobs(for: project)
+                    candidates += jobs.reversed().compactMap { job in
+                        guard job.isQueued(autoProcess: autoProcess, manualIDs: manualIDs) else { return nil }
+                        var job = job
+                        job.project = project
+                        return job
+                    }
+                } catch { failures.append("\(project.name): \(error.localizedDescription)") }
+            }
+            candidates.sort {
+                let leftManual = manualIDs.contains($0.id), rightManual = manualIDs.contains($1.id)
+                return leftManual == rightManual ? $0.created < $1.created : leftManual
+            }
+            return (candidates: candidates, failures: failures)
+        }.value
+        guard !managingProjects else { return }
+        if !scan.failures.isEmpty { error = scan.failures.prefix(3).joined(separator: "\n") }
+        let readyProjects = library.projects.filter { !$0.archived && (!$0.host.isLocal || localCodexReady) }
+        let readyIDs = Set(readyProjects.map(\.id))
+        var unavailableProjects = Set<String>()
+        for candidate in scan.candidates where readyIDs.contains(candidate.project.id) {
+            guard processing.count < noteWorkerLimit else { break }
+            guard !unavailableProjects.contains(candidate.project.id), noteRetryAfter[candidate.id] == nil, !processing.contains(where: {
+                $0.id == candidate.id || (!candidate.project.host.isLocal && $0.job.project.id == candidate.project.id)
+            }) else { continue }
+            do {
+                guard let job = try library.claimQueuedNote(candidate.id, in: candidate.project,
+                                                           autoProcess: settings.autoProcess, manualIDs: manualNoteIDs) else { continue }
+                manualNoteIDs.remove(job.id)
+                processing.append(.init(job: job, started: Date()))
+                Task {
+                    await process(job)
+                    processing.removeAll { $0.id == job.id }
+                    runQueue()
+                }
+            } catch {
+                noteRetryAfter[candidate.id] = now.addingTimeInterval(30)
+                unavailableProjects.insert(candidate.project.id)
+                self.error = "\(candidate.title): \(error.localizedDescription)"
+            }
+        }
+        guard reportingProjectID == nil, !recorder.active else { return }
+        let busy = Set(scan.candidates.map { $0.project.id } + processing.map { $0.job.project.id })
+        guard let project = readyProjects.first(where: { requestedReports[$0.id] != nil && !busy.contains($0.id) }),
+              let requested = requestedReports.removeValue(forKey: project.id) else { return }
+        reportingProjectID = project.id
+        Task { await refreshProjectStatus(project, requested: requested) }
     }
     private func process(_ input: KnowledgeJob) async {
         guard let library else { return }
         var job = input
-        if let current = library.projects.first(where: { ProjectCatalog.key($0) == ProjectCatalog.key(job.project) }) { job.project = current }
-        processing = ProcessingActivity(job: job, started: Date())
-        defer { processing = nil }
         do {
             if job.state == .complete {
                 try await RemoteFiles.publish(job, library: library)
                 try await RemoteFiles.removeStage(project: job.project, jobID: job.id)
                 _ = try library.cleanup(job); return
             }
-            job.state = .processing; job.error = nil; try library.update(job)
             let staged = library.stageURL(job)
             let extracted: ExtractedSource
-            if ["Transcript", "Note", "Repository update", "Codex chat"].contains(job.kind) { extracted = ExtractedSource(text: try Disk.read(staged), complete: true, notice: nil) }
+            if ["Transcript", "Note", "Repository update", "Codex chat"].contains(job.kind) {
+                extracted = try await Task.detached(priority: .utility) {
+                    ExtractedSource(text: try Disk.read(staged), complete: true, notice: nil)
+                }.value
+            }
             else {
                 do {
                     extracted = try await Extraction.extract(staged, localeID: settings.localeID)
@@ -544,7 +659,12 @@ import Speech
             }
             guard extracted.text.count <= 500_000 else { throw MemoryError("This source exceeds the 500,000-character processing limit. Split it into smaller documents; the original is retained.") }
             job.extractionComplete = extracted.complete; job.extractionNotice = extracted.notice
-            try Disk.write(extracted.text, library.extractedURL(job)); job.sourceHash = try Extraction.hash(library.extractedURL(job)); try library.update(job)
+            let extractedFile = library.extractedURL(job)
+            job.sourceHash = try await Task.detached(priority: .utility) {
+                try Disk.write(extracted.text, extractedFile)
+                return Extraction.hash(Data(extracted.text.utf8))
+            }.value
+            try library.update(job)
             var images = extracted.images
             if !job.project.host.isLocal, let root = job.project.root {
                 images = []
@@ -556,7 +676,10 @@ import Speech
                 }
             }
             try await library.reloadInBackground(for: job.project)
-            let context = String(((try? Disk.read(library.folder(job.project).appendingPathComponent("current/CONTEXT.md"))) ?? "").prefix(60_000))
+            let contextFile = library.folder(job.project).appendingPathComponent("current/CONTEXT.md")
+            let context = await Task.detached(priority: .utility) {
+                String(((try? Disk.read(contextFile)) ?? "").prefix(60_000))
+            }.value
             let company = try companyContext(for: job.project)
             let prompt = """
             Organize this \(job.kind) into standardized project knowledge for \(job.project.name).
@@ -567,6 +690,7 @@ import Speech
             Extraction notice: \(extracted.notice ?? "Complete text extraction")
             Source chat: \(job.sourceChatID.map { "codex://threads/" + $0 } ?? "Not a chat import")
             If this is Codex chat evidence, summarize only the supplied new or revised excerpts. Distinguish user requests, research findings, assistant-reported work, and independently verified results. Do not treat an assistant claim as proof that code, files, settings, or a deployment actually changed. Do not invent attendees for a chat. Preserve source links. Do not promote historical findings or suggestions into current status without dated supporting evidence.
+            A transcript may contain a "Suggestions kept during the call" section. These are optional AI drafts. Never list them as spoken remarks, commitments, actions, or decisions.
 
             In tldr, write up to three bullets and fewer than 60 words total for a reader with ADHD. Put the most useful fact, result, or change first. Choose a structure for each bullet based on its evidence: STAR (Situation, Task, Action, Result) for completed work, SCQA (Situation, Complication, Question, Answer) for a problem, PREP (Point, Reason, Example, Point) for a rationale, or BLUF (Bottom Line Up Front) for a direct update. Use the structure without naming it. Use only supported parts of the structure.
             Use ASD-STE100-style English: use common words with one meaning and keep technical terms when they carry precision. Use active voice, simple tenses, and one idea per sentence. Aim for 20 words per sentence. Preserve qualifiers, dates, and uncertainty.
@@ -590,7 +714,8 @@ import Speech
                 persistMetadata: { value in job.aiExecution = value; try library.update(job) },
                 persistThread: { id in job.threadID = id; try library.update(job) },
                 persistTurn: { id in job.turnID = id; try library.update(job) })
-            job = try library.commit(result, job: job, extracted: extracted)
+            job = try library.commit(result, job: job, extracted: extracted, refreshContext: false)
+            try await library.refreshContextInBackground(for: job.project)
             requestProjectStatus(job.project)
             try await RemoteFiles.publish(job, library: library)
             try await RemoteFiles.removeStage(project: job.project, jobID: job.id)
@@ -600,8 +725,15 @@ import Speech
             // A completed document with failed cleanup must remain completed and retryable.
             if job.state != .complete && job.state != .attached { job.state = .failed }
             else { job.cleanupPending = false }
-            job.error = error.localizedDescription; try? library.update(job)
-            self.error = "\(job.title): \(error.localizedDescription)"
+            job.error = error.localizedDescription
+            do {
+                try library.update(job)
+                self.error = "\(job.title): \(error.localizedDescription)"
+            } catch {
+                unsavedNoteOutcomes[job.id] = job
+                noteRetryAfter[job.id] = Date().addingTimeInterval(30)
+                self.error = "\(job.title): could not save the job status. \(error.localizedDescription)"
+            }
         }
     }
     func companyContext(for project: MemoryProject) throws -> String {

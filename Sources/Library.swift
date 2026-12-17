@@ -38,7 +38,7 @@ import AppKit
         let file = folder(project).appendingPathComponent("jobs.json")
         return try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
-    var pendingCount: Int { jobs.filter { $0.state != .complete && $0.state != .attached }.count }
+    var pendingCount: Int { jobs.count { $0.state == .pending } }
     init(appData: URL) throws {
         self.appData = appData
         try FileManager.default.createDirectory(at: appData, withIntermediateDirectories: true)
@@ -202,7 +202,11 @@ import AppKit
             try saveJobRecords(changes.records, in: p)
             changes.stamps[jobsFile] = FileStamp(jobsFile)
         } else { activity.observeNotes(list, in: p) }
-        if p.id == selectedID { jobs = list; projectSettings = try settings(for: p) }
+        if p.id == selectedID {
+            if jobs != list { jobs = list }
+            let settings = try settings(for: p)
+            if projectSettings != settings { projectSettings = settings }
+        }
         actionRevision += 1
         diskSignatures[p.id] = changes.stamps
         return true
@@ -236,12 +240,17 @@ import AppKit
             catch { self.error = "A deleted note still has local files. \(error.localizedDescription)" }
         }
         var list = try allJobs(for: p); var changed = false
+        for job in list where job.moveInProgress != nil {
+            try recoverNoteMove(job, in: p)
+        }
+        if list.contains(where: { $0.moveInProgress != nil }) { list = try allJobs(for: p) }
         let interruption = "The app ended before this job completed. Retry to recover its saved chat or process the remaining source."
         for i in list.indices {
             let job = list[i]
             let interrupted = job.state == .processing || (job.state == .failed && job.error == interruption)
-            if interrupted, job.sourceChatID != nil, FileManager.default.fileExists(atPath: stageURL(job).path) {
-                // Resume the app's processing job using its saved copy of the chat.
+            if interrupted, job.sourceChatID != nil || job.originalPath != nil,
+               FileManager.default.fileExists(atPath: stageURL(job).path) {
+                // Continue with the staged import and recover any saved Codex turn.
                 list[i].state = .pending; list[i].error = nil; changed = true
             } else if job.state == .processing || job.state == .recording {
                 list[i].state = .failed; list[i].error = interruption; changed = true
@@ -279,7 +288,7 @@ import AppKit
             throw MemoryError("This note is no longer available.")
         }
         let saved = records[index]
-        guard saved.state != .recording && saved.state != .processing else {
+        guard saved.state != .recording && saved.state != .processing && saved.moveInProgress == nil else {
             throw MemoryError("Wait for this note to finish before deleting it.")
         }
         _ = try noteFolders(saved.id, in: project)
@@ -319,6 +328,125 @@ import AppKit
         }
     }
 
+    func pauseQueuedNote(_ note: KnowledgeJob) throws {
+        var records = try jobRecords(for: note.project)
+        guard let index = records.firstIndex(where: { $0.id == note.id && $0.deletedAt == nil }),
+              records[index].state == .pending, records[index].moveInProgress == nil else {
+            throw MemoryError("Only a waiting note can be stopped.")
+        }
+        records[index].state = .paused
+        try saveJobRecords(records, in: note.project)
+    }
+
+    func moveNote(_ note: KnowledgeJob, to destination: MemoryProject) async throws {
+        let source = note.project
+        guard !destination.archived, ProjectCatalog.key(source) != ProjectCatalog.key(destination) else {
+            throw MemoryError("Select a different active project.")
+        }
+        guard var saved = try allJobs(for: source).first(where: { $0.id == note.id }),
+              saved.moveInProgress == nil, saved.state != .recording, saved.state != .processing else {
+            throw MemoryError("Wait for this note to finish before moving it.")
+        }
+        try prepare(destination)
+        let originals = try noteFolders(saved.id, in: source)
+        let targets = try noteFolders(saved.id, in: destination)
+        let fm = FileManager.default
+        guard !targets.contains(where: { fm.fileExists(atPath: $0.path) }),
+              !((try allJobs(for: destination)).contains { $0.id == saved.id }) else {
+            throw MemoryError("This note already exists in the destination project.")
+        }
+        let transfer = NoteMove(id: UUID(), destination: destination)
+        saved.moveInProgress = transfer
+        try update(saved)
+        let staging = noteMoveStaging(transfer)
+        do {
+            let copies = try await Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+                let copies = try originals.map { original -> URL? in
+                    guard fm.fileExists(atPath: original.path) else { return nil }
+                    let copy = staging.appendingPathComponent(original.deletingLastPathComponent().lastPathComponent)
+                    try fm.copyItem(at: original, to: copy)
+                    return copy
+                }
+                try Disk.save(copies.compactMap { $0?.lastPathComponent }, staging.appendingPathComponent("copied.json"))
+                return copies
+            }.value
+            guard try allJobs(for: source).first(where: { $0.id == saved.id }) == saved,
+                  let currentDestination = projects.first(where: { ProjectCatalog.key($0) == ProjectCatalog.key(destination) }),
+                  !currentDestination.archived,
+                  !targets.contains(where: { fm.fileExists(atPath: $0.path) }) else {
+                throw MemoryError("The note or destination changed during the move. Try again.")
+            }
+            let needsStage = [.pending, .paused, .failed].contains(saved.state)
+            guard copies[needsStage ? 1 : 0] != nil else { throw MemoryError("The note files are missing.") }
+            var incoming = saved
+            incoming.project = currentDestination
+            incoming.moveInProgress = nil
+            incoming.receivedMoveID = transfer.id
+            incoming.keepOriginal = true
+            if needsStage {
+                // A processing chat belongs to the project where its turn ran.
+                incoming.threadID = nil; incoming.turnID = nil; incoming.aiExecution = nil
+            }
+            for (copy, target) in zip(copies, targets) {
+                if let copy { try fm.moveItem(at: copy, to: target) }
+            }
+            if copies[0] != nil { try Disk.save(incoming, targets[0].appendingPathComponent("provenance.json")) }
+            var records = try jobRecords(for: destination).filter { $0.id != incoming.id || $0.deletedAt == nil }
+            guard !records.contains(where: { $0.id == incoming.id }) else { throw MemoryError("The destination already has this note.") }
+            records.insert(incoming, at: 0)
+            try saveJobRecords(records, in: destination)
+            try recoverNoteMove(saved, in: source)
+        } catch {
+            try? recoverNoteMove(saved, in: source)
+            throw error
+        }
+        actionRevision += 1
+        onQueue?()
+        try await refreshContextInBackground(for: source)
+        try await refreshContextInBackground(for: destination)
+    }
+
+    private nonisolated func noteMoveStaging(_ move: NoteMove) -> URL {
+        folder(move.destination).appendingPathComponent("tmp/.note-move-\(move.id.uuidString)", isDirectory: true)
+    }
+
+    private func recoverNoteMove(_ original: KnowledgeJob, in source: MemoryProject) throws {
+        guard let move = original.moveInProgress else { return }
+        var records = try jobRecords(for: source)
+        guard let index = records.firstIndex(where: { $0.id == original.id && $0.moveInProgress?.id == move.id }) else { return }
+        let destination = try allJobs(for: move.destination).first { $0.id == original.id }
+        if destination?.receivedMoveID == move.id {
+            var receipt = KnowledgeJob(id: original.id, title: "", kind: original.kind, created: original.created,
+                                       project: source, state: .complete, stagedName: "")
+            receipt.threadID = original.threadID
+            receipt.sourceChatID = original.sourceChatID
+            receipt.sourceChatTurns = original.sourceChatTurns
+            receipt.deletedAt = Date()
+            let files = try noteFolders(original.id, in: source)
+            records[index] = receipt
+            try saveJobRecords(records, in: source)
+            activity.removeNote(original.id, in: source)
+            Task.detached(priority: .utility) {
+                for file in files { try? FileManager.default.removeItem(at: file) }
+            }
+        } else {
+            let staging = noteMoveStaging(move)
+            if destination == nil, let copied = try? Disk.load([String].self, staging.appendingPathComponent("copied.json")) {
+                for file in try noteFolders(original.id, in: move.destination) {
+                    let component = file.deletingLastPathComponent().lastPathComponent
+                    if copied.contains(component), !FileManager.default.fileExists(atPath: staging.appendingPathComponent(component).path) {
+                        try? FileManager.default.removeItem(at: file)
+                    }
+                }
+            }
+            records[index].moveInProgress = nil
+            try saveJobRecords(records, in: source)
+        }
+        try? FileManager.default.removeItem(at: noteMoveStaging(move))
+    }
+
     private nonisolated static func moveToTrash(_ file: URL) throws {
         _ = try FileManager.default.trashItem(at: file, resultingItemURL: nil)
     }
@@ -337,7 +465,7 @@ import AppKit
         activity.observeRepositories(settings.repositories, in: p)
         if p.id == selectedID { projectSettings = settings }
     }
-    func stageURL(_ job: KnowledgeJob) -> URL { folder(job.project).appendingPathComponent("tmp/\(job.id)/\(job.stagedName)") }
+    nonisolated func stageURL(_ job: KnowledgeJob) -> URL { folder(job.project).appendingPathComponent("tmp/\(job.id)/\(job.stagedName)") }
     func extractedURL(_ job: KnowledgeJob) -> URL { folder(job.project).appendingPathComponent("tmp/\(job.id)/extracted.md") }
     nonisolated func historyURL(_ job: KnowledgeJob) -> URL { folder(job.project).appendingPathComponent("history/\(job.id)") }
     @discardableResult func addText(title: String, text: String, kind: String = "Note", in target: MemoryProject? = nil) throws -> KnowledgeJob {
@@ -463,12 +591,39 @@ import AppKit
         return job
     }
     func update(_ job: KnowledgeJob) throws {
-        var list = try allJobs(for: job.project)
-        guard let index = list.firstIndex(where: { $0.id == job.id }) else { throw MemoryError("The queued source could not be found.") }
-        list[index] = job; try saveJobs(job.project, list)
+        var records = try jobRecords(for: job.project)
+        guard let index = records.firstIndex(where: { $0.id == job.id && $0.deletedAt == nil }) else {
+            throw MemoryError("The queued source could not be found.")
+        }
+        records[index] = job
+        try saveJobRecords(records, in: job.project)
     }
-    func retry(_ job: KnowledgeJob) throws { var job = job; job.state = .pending; job.error = nil; try update(job); onQueue?() }
-    func read(_ job: KnowledgeJob) -> String {
+    func claimQueuedNote(_ id: String, in project: MemoryProject, autoProcess: Bool, manualIDs: Set<String>) throws -> KnowledgeJob? {
+        var records = try jobRecords(for: project)
+        guard let index = records.firstIndex(where: { $0.id == id && $0.deletedAt == nil }),
+              records[index].isQueued(autoProcess: autoProcess, manualIDs: manualIDs) else { return nil }
+        var job = records[index]
+        job.project = project
+        if job.state == .pending {
+            job.state = .processing
+            job.error = nil
+            records[index] = job
+            try saveJobRecords(records, in: project)
+        }
+        return job
+    }
+    func retry(_ job: KnowledgeJob) throws {
+        var records = try jobRecords(for: job.project)
+        guard let index = records.firstIndex(where: { $0.id == job.id && $0.deletedAt == nil }),
+              [.pending, .paused, .failed].contains(records[index].state), records[index].moveInProgress == nil else {
+            throw MemoryError("This note is already processing or has been moved.")
+        }
+        records[index].state = .pending
+        records[index].error = nil
+        try saveJobRecords(records, in: job.project)
+        onQueue?()
+    }
+    nonisolated func read(_ job: KnowledgeJob) -> String {
         let path = job.state == .complete ? historyURL(job).appendingPathComponent("notes.md") : stageURL(job)
         let size = (try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         guard size <= 8_000_000 else { return "Source is too large for inline preview. Use Show source in Finder to inspect it." }
@@ -483,7 +638,8 @@ import AppKit
         try Disk.write(old, folder(p).appendingPathComponent("sync-history/\(file)"))
         try Disk.write(text, folder(p).appendingPathComponent("current/STATUS.md")); try snapshotStatus(p); try refreshContext(for: p)
     }
-    func commit(_ result: StructuredKnowledge, job input: KnowledgeJob, extracted: ExtractedSource) throws -> KnowledgeJob {
+    func commit(_ result: StructuredKnowledge, job input: KnowledgeJob, extracted: ExtractedSource,
+                refreshContext: Bool = true) throws -> KnowledgeJob {
         try result.validate()
         var job = input; let dir = historyURL(job)
         // Save and read back structured output before any source cleanup.
@@ -498,7 +654,7 @@ import AppKit
         job.state = .complete; job.finished = Date(); job.error = nil
         job.cleanupPending = true
         try Disk.save(job, dir.appendingPathComponent("provenance.json")); try update(job)
-        try refreshContext(for: job.project)
+        if refreshContext { try self.refreshContext(for: job.project) }
         actionRevision += 1
         return job
     }

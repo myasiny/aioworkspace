@@ -118,6 +118,7 @@ struct AppSettings: Codable, Equatable {
     var localeID = "en-US"
     var includeCallAudio = true
     var autoProcess = true
+    var liveCallSuggestions = false
     var codexExecutable = ""
     var syncFrequency: SyncFrequency = .hourly
     var useCompanyKnowledge = true
@@ -127,7 +128,7 @@ struct AppSettings: Codable, Equatable {
     var deletedProjectKeys: [String] = []
     var actionOwner = ""
     init() {}
-    enum CodingKeys: String, CodingKey { case hosts, selectedProject, localeID, includeCallAudio, autoProcess, codexExecutable, syncFrequency, useCompanyKnowledge, includeCodexChats, aiModel, aiEffort, deletedProjectKeys, actionOwner }
+    enum CodingKeys: String, CodingKey { case hosts, selectedProject, localeID, includeCallAudio, autoProcess, liveCallSuggestions, codexExecutable, syncFrequency, useCompanyKnowledge, includeCodexChats, aiModel, aiEffort, deletedProjectKeys, actionOwner }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hosts = try c.decodeIfPresent([CodexHost].self, forKey: .hosts) ?? [.local]
@@ -135,6 +136,7 @@ struct AppSettings: Codable, Equatable {
         localeID = try c.decodeIfPresent(String.self, forKey: .localeID) ?? "en-US"
         includeCallAudio = try c.decodeIfPresent(Bool.self, forKey: .includeCallAudio) ?? true
         autoProcess = try c.decodeIfPresent(Bool.self, forKey: .autoProcess) ?? true
+        liveCallSuggestions = try c.decodeIfPresent(Bool.self, forKey: .liveCallSuggestions) ?? false
         codexExecutable = try c.decodeIfPresent(String.self, forKey: .codexExecutable) ?? ""
         syncFrequency = try c.decodeIfPresent(SyncFrequency.self, forKey: .syncFrequency) ?? .hourly
         useCompanyKnowledge = try c.decodeIfPresent(Bool.self, forKey: .useCompanyKnowledge) ?? true
@@ -160,7 +162,12 @@ struct CodexAccountState: Equatable {
     var displayName: String? = nil
 }
 
-enum JobState: String, Codable { case recording, pending, processing, failed, complete, attached }
+enum JobState: String, Codable { case recording, pending, paused, processing, failed, complete, attached }
+
+struct NoteMove: Codable, Hashable {
+    let id: UUID
+    let destination: MemoryProject
+}
 
 enum ImportedFileKind: String {
     case image = "Image", pdf = "PDF", word = "Word document", slides = "Presentation"
@@ -211,6 +218,11 @@ enum ImportedFileKind: String {
     }
 }
 struct KnowledgeJob: Identifiable, Codable, Hashable {
+    func isQueued(autoProcess: Bool, manualIDs: Set<String>) -> Bool {
+        moveInProgress == nil && ((state == .pending && (autoProcess || manualIDs.contains(id))) ||
+            (autoProcess && state == .complete && cleanupPending))
+    }
+
     var id = UUID().uuidString
     var title: String
     var kind: String
@@ -238,6 +250,8 @@ struct KnowledgeJob: Identifiable, Codable, Hashable {
     var briefSummary: String?
     var aiExecution: AIExecution?
     var deletedAt: Date?
+    var moveInProgress: NoteMove?
+    var receivedMoveID: UUID?
 
     var importedFileKind: ImportedFileKind? { originalPath.map(ImportedFileKind.init(path:)) }
 

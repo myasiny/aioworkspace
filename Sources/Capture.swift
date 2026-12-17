@@ -203,6 +203,8 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     @Published var callSeen = false
     @Published var error: String?
     @Published private(set) var needsCapturePermission = false
+    @Published private(set) var keptSuggestions: [CallSuggestion] = []
+    var onFinalSpeech: ((String) -> Void)?
     private var capture: AudioCapture?
     private var channels: [SpeechChannel] = []
     private var lines: [TranscriptLine] = []
@@ -216,6 +218,7 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard state == .idle, let project = library.project else { return }
         state = .preparing; message = "Checking macOS audio capture access…"; error = nil; needsCapturePermission = false
         micEnabled = false; micChanging = false; callAudioEnabled = callAudio
+        keptSuggestions = []
         item = nil; self.project = nil; self.library = nil; started = nil
         do {
             // Check consent before downloads, speech channels, or a transcript job.
@@ -295,6 +298,18 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         if final && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             lines.append(TranscriptLine(seconds: seconds, channel: channel, text: text)); lineCount = lines.count
             do { try persist(ended: false) } catch { Task { await fail("Could not save transcript: \(error.localizedDescription)") } }
+            if state == .recording { onFinalSpeech?(text) }
+        }
+    }
+    func setKept(_ suggestion: CallSuggestion, keep: Bool) {
+        guard state == .recording else { return }
+        let previous = keptSuggestions
+        if keep, !previous.contains(suggestion) { keptSuggestions.append(suggestion) }
+        if !keep { keptSuggestions.removeAll { $0.id == suggestion.id } }
+        do { try persist(ended: false) }
+        catch {
+            keptSuggestions = previous
+            self.error = "Could not update kept suggestions: \(error.localizedDescription)"
         }
     }
     private func persist(ended: Bool, interruption: String? = nil) throws {
@@ -308,6 +323,13 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         for line in lines.sorted(by: { $0.seconds < $1.seconds }) {
             let seconds = Int(line.seconds)
             text += "\n[\(String(format: "%02d:%02d", seconds / 60, seconds % 60))] **\(line.channel)**\n\n\(line.text)\n"
+        }
+        if !keptSuggestions.isEmpty {
+            text += "\n## Suggestions kept during the call\n\nAI suggestions saved by the user. Keep these separate from words spoken, decisions, and commitments.\n"
+            for suggestion in keptSuggestions {
+                text += "\n- \(suggestion.title) · \(suggestion.text) [Project reference: \(suggestion.source)]"
+            }
+            text += "\n"
         }
         try library.replaceText(item, text: text, in: project)
     }

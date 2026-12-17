@@ -126,7 +126,7 @@ struct MenuPanel: View {
             Button {
                 Task {
                     if recorder.state == .recording { await recorder.stop() }
-                    else if let library = model.library { await recorder.start(library: library, localeID: model.settings.localeID, callAudio: model.settings.includeCallAudio, title: "") }
+                    else { await model.startCapture() }
                 }
             } label: { Label(recorder.state == .recording ? "Stop & Prepare Notes" : "Start Transcription", systemImage: recorder.state == .recording ? "stop.fill" : "mic.fill").frame(maxWidth: .infinity) }
             .buttonStyle(JRPrimaryButtonStyle()).tint(.jrBlue).controlSize(.large)
@@ -200,7 +200,6 @@ struct WorkspaceView: View {
     @State private var reportRevealRequest = 0
     @State private var documentationExpanded = false
     @State private var settingsRepositoryID: String?
-    @State private var queueHelp = "Show the note in progress"
     var selection: KnowledgeJob? { library.jobs.first { $0.id == selectedJob } }
     private var visibleProjects: [MemoryProject] {
         library.projectsByRecency.filter { showArchived || !$0.archived }
@@ -377,7 +376,7 @@ struct WorkspaceView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                if let activity = model.processing { organizingCard(activity) }
+                ForEach(model.processing) { organizingCard($0) }
                 VStack(alignment: .leading, spacing: 14) {
                     Button { model.splitSource = nil; model.showNewProject = true } label: { Label("New Project", systemImage: "plus") }
                         .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).disabled(recorder.active || model.managingProjects)
@@ -408,8 +407,7 @@ struct WorkspaceView: View {
         .buttonStyle(.plain)
         .disabled(recorder.active || model.managingProjects)
         .accessibilityHint("Opens the note in progress")
-        .help(queueHelp)
-        .onHover { if $0 { queueHelp = model.processingQueueHelp() } }
+        .help("Show the note in progress")
     }
 
     private func revealProcessingNote(_ job: KnowledgeJob) {
@@ -524,7 +522,7 @@ struct WorkspaceView: View {
             Button {
                 Task {
                     if recorder.state == .recording { await recorder.stop() }
-                    else { await recorder.start(library: library, localeID: model.settings.localeID, callAudio: model.settings.includeCallAudio, title: "") }
+                    else { await model.startCapture() }
                 }
             } label: {
                 Label(recorder.state == .recording ? "Stop & Prepare Notes" : "Start Transcription",
@@ -582,6 +580,9 @@ struct WorkspaceView: View {
                     }.padding(.horizontal, 12).padding(.top, 12)
                     Text(jobs.count == 1 && library.jobs.count == 1 ? "1 note" : jobs.count == library.jobs.count ? "\(jobs.count) notes" : "\(jobs.count) of \(library.jobs.count) notes")
                         .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
+                    if let project = library.project, let progress = model.noteQueueStatus(for: project, jobs: library.jobs) {
+                        Text(progress).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12)
+                    }
                     if jobs.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: library.jobs.isEmpty ? "tray" : "magnifyingglass").font(.title2)
@@ -651,20 +652,47 @@ struct WorkspaceView: View {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.primary)
                         .accessibilityHidden(true)
                 }
+                Menu { noteActions(job) } label: {
+                    Image(systemName: "ellipsis.circle").font(.system(size: 12))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Note Actions")
+                .help("Note Actions")
             }
             if let summary = job.briefSummary { Text(summary).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
             Text(job.reference).font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
             HStack {
                 Text(job.created.formatted(date: .abbreviated, time: .shortened))
                 Spacer()
-                Text(job.state == .attached ? "Attachment" : job.state.rawValue.capitalized)
+                Text(job.moveInProgress != nil ? "Moving…" : job.state == .attached ? "Attachment" : job.state.rawValue.capitalized)
             }.font(.system(size: 9)).foregroundStyle(.secondary)
         }.padding(.vertical, 5)
             .listRowBackground(job.id == selectedJob ? Color.jrBlue.opacity(0.1) : Color.clear)
-            .contextMenu {
-                Button("Delete Note…", role: .destructive) { noteToDelete = job }
-                    .disabled(!model.canDeleteNote(job))
+            .contextMenu { noteActions(job) }
+    }
+
+    @ViewBuilder private func noteActions(_ job: KnowledgeJob) -> some View {
+        let destinations = library.projectsByRecency.filter {
+            !$0.archived && $0.root != nil && ProjectCatalog.key($0) != ProjectCatalog.key(job.project)
+        }
+        Menu("Move to Another Project") {
+            ForEach(destinations) { project in
+                Button(project.host.isLocal ? project.name : "\(project.name) · \(project.host.name)") {
+                    Task { await model.moveNote(job, to: project) }
+                }
             }
+        }.disabled(destinations.isEmpty || !model.canDeleteNote(job))
+        if job.state == .paused {
+            Button("Resume Processing") { model.retry(job) }
+                .disabled(!model.canDeleteNote(job) || library.project?.archived == true)
+        } else {
+            Button("Stop Pending") { model.stopPendingNote(job) }
+                .disabled(job.state != .pending || !model.canDeleteNote(job))
+        }
+        Button("Delete Note…", role: .destructive) { noteToDelete = job }
+            .disabled(!model.canDeleteNote(job))
     }
     func icon(_ job: KnowledgeJob) -> String {
         if let kind = job.importedFileKind { return kind.icon }
@@ -723,14 +751,16 @@ struct WorkspaceView: View {
                     } else { SourceQuickLook(url: source) }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(1)
             } else {
-                ScrollView { Text(library.read(job)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                    .frame(maxHeight: .infinity).layoutPriority(1)
+                PendingSourcePreview(job: job, library: library).layoutPriority(1)
             }
             if let path = job.originalPath { NoteCompanyContext(originalPath: path) }
         }
         if let error = job.error { Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
         HStack {
-            if job.state == .failed || job.state == .pending { Button(job.state == .pending ? "Create AI Notes" : "Retry") { model.retry(job) }.disabled(model.processingTitle != nil) }
+            if [.failed, .pending, .paused].contains(job.state) {
+                Button(job.state == .paused ? "Resume Processing" : job.state == .pending ? "Create AI Notes" : "Retry") { model.retry(job) }
+                    .disabled(!model.canDeleteNote(job) || library.project?.archived == true)
+            }
             if job.state == .complete, job.extractionComplete, job.cleanupPending || job.error != nil, FileManager.default.fileExists(atPath: library.stageURL(job).path) { Button("Retry Cleanup") { do { var copy = job; copy.cleanupPending = true; try library.update(copy); model.runQueue() } catch { model.error = error.localizedDescription } } }
             if job.state == .complete, !job.extractionComplete { Button("Reviewed — Remove Originals") { do { try library.confirmReviewed(job) } catch { model.error = error.localizedDescription } } }
             Spacer()
@@ -1288,6 +1318,31 @@ struct CapturePermissionButton: View {
             NSWorkspace.shared.open(CapturePermission.settingsURL)
         }.font(.caption)
         .help("Re-add the selected YasinJr.app if the existing enabled entry is stale")
+    }
+}
+
+private struct PendingSourcePreview: View {
+    let job: KnowledgeJob
+    let library: LibraryStore
+    @State private var text = ""
+
+    var body: some View {
+        ScrollView {
+            Text(verbatim: text)
+                .font(.system(size: 11, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: .infinity)
+        .task(id: job.state) {
+            let preview = await Task.detached(priority: .utility) {
+                let source = library.read(job)
+                let end = source.index(source.startIndex, offsetBy: 24_000, limitedBy: source.endIndex) ?? source.endIndex
+                if end == source.endIndex { return source }
+                return String(source[..<end]) + "\n\nPreview truncated. Use Show Source in Finder to read the full file."
+            }.value
+            if !Task.isCancelled { text = preview }
+        }
     }
 }
 

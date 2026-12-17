@@ -9,7 +9,7 @@ enum ActivityState: String, Codable {
 
     init(_ state: JobState) {
         switch state {
-        case .pending: self = .queued
+        case .pending, .paused: self = .queued
         case .processing, .recording: self = .processing
         case .complete, .attached: self = .completed
         case .failed: self = .failed
@@ -97,7 +97,7 @@ struct ActivityCounts: Equatable {
         let previous = notes[project.id] ?? [:]
         var next: [String: ActivityEntry] = [:]
         var events: [ActivityEntry] = []
-        for job in jobs {
+        for job in jobs where job.state != .paused {
             let key = "note:\(job.id)"
             let state = ActivityState(job.state)
             if let old = previous[key], old.state == state {
