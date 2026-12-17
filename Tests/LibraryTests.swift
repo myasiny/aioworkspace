@@ -355,11 +355,11 @@ import AppKit
                 if (root/'report-rpc-failure').exists():
                   send({'id':i,'error':{'code':-32000,'message':'Fixture report service unavailable'}});continue
                 answer={'standing':[{'text':'The project is in progress.', 'sources':['Fixture source']}],'completed':[],'blocked':[],'next':[],
-                        'handoff':{'progress':[{'text':'The initial workstream is under review.', 'sources':['Fixture source']}],'decisions':[],'risks':[],'actions':[]},
+                        'documentation':[{'title':'Overview','markdown':'The initial workstream is under review.','sources':['Fixture source']}],
                         'quickSummary':{'description':[{'text':'The project validates an example workflow.', 'sources':['Fixture source']}],
                                         'sayThis':[],'technicalReadiness':[],'deliveryAndApproval':[],'myNextMove':[],'waitingOn':[],'decisionNeeded':[]}}
                 if (root/'report-always-invalid').exists() or ((root/'report-invalid-once').exists() and local_turns==1):
-                  answer['handoff']['progress'][0]['sources']=['unsupplied fixture reference']
+                  answer['documentation'][0]['sources']=['unsupplied fixture reference']
               send({'method':'item/completed','params':{'threadId':'fixture-chat','turnId':'turn-1','item':{'type':'agentMessage','phase':'final_answer','text':json.dumps(answer)}}})
               send({'method':'turn/completed','params':{'threadId':'fixture-chat','turn':{'id':'turn-1','status':'completed','items':[]}}})
             r={'turn':{'id':'turn-1'}}
@@ -397,7 +397,7 @@ import AppKit
         let report = try await client.generateProjectStatus(for: project, evidence: reportEvidence, configuration: AIConfiguration())
         let reportThread = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("thread-params.json"))) as! [String: Any]
         let releasedReportSession = try await chatReleased()
-        try check(report.standing.first?.sources == ["Fixture source"] && report.handoff?.progress.first?.sources == ["Fixture source"] && reportThread["ephemeral"] as? Bool == true
+        try check(report.standing.first?.sources == ["Fixture source"] && report.documentation?.first?.sources == ["Fixture source"] && reportThread["ephemeral"] as? Bool == true
                   && reportThread["projectId"] == nil && releasedReportSession, "The rollup returns validated citations and releases its temporary Codex session")
         let operationsFile = root.appendingPathComponent("operations.json")
         func readOperations() throws -> [[String: Any]] {
@@ -411,10 +411,10 @@ import AppKit
         let repairCalls = try readOperations().dropFirst(beforeRepair)
         let repairTurns = repairCalls.filter { $0["method"] as? String == "turn/start" }
         let repairPrompt = ((repairTurns.last?["params"] as? [String: Any])?["input"] as? [[String: Any]])?.first?["text"] as? String
-        try check(repairedReport.handoff?.progress.first?.sources == ["Fixture source"] &&
+        try check(repairedReport.documentation?.first?.sources == ["Fixture source"] &&
                   repairCalls.filter { $0["method"] as? String == "thread/start" }.count == 1 &&
                   repairTurns.count == 2 && Set(repairTurns.compactMap { $0["pid"] as? Int }).count == 1 &&
-                  repairPrompt?.contains("Workstream progress") == true && repairPrompt?.contains("Fixture source") == true,
+                  repairPrompt?.contains("Overview") == true && repairPrompt?.contains("Fixture source") == true,
                   "An invalid source triggers one targeted repair in the same report session")
 
         let alwaysInvalid = root.appendingPathComponent("report-always-invalid")
@@ -426,7 +426,7 @@ import AppKit
         try FileManager.default.removeItem(at: alwaysInvalid)
         let rejectedTurns = try readOperations().dropFirst(beforeRejected).filter { $0["method"] as? String == "turn/start" }
         try check(rejectedTurns.count == 2 && rejection?.contains("after one repair") == true &&
-                  rejection?.contains("cites a source outside the supplied evidence") == true,
+                  rejection?.contains("needs one to eight supplied source IDs") == true,
                   "Report repair is bounded and retains a specific failure after validation rejects both outputs")
 
         let unavailable = root.appendingPathComponent("report-rpc-failure")

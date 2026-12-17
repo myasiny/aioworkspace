@@ -49,7 +49,7 @@ struct YasinJrApp: App {
                         Image(systemName: "bolt.fill").font(.largeTitle)
                         Text("YasinJr could not open its settings")
                         Text(model.error ?? "").textSelection(.enabled)
-                        Button("Setup details") { model.showSetup = true }
+                        Button("Setup Details") { model.showSetup = true }
                     }.padding(40)
                 }
             }
@@ -69,7 +69,7 @@ struct YasinJrApp: App {
             }
         }.defaultSize(width: 1280, height: 840)
         .commands {
-            CommandGroup(replacing: .newItem) { Button("New Codex project…") { model.splitSource = nil; model.showNewProject = true }.keyboardShortcut("n") }
+            CommandGroup(replacing: .newItem) { Button("New Codex Project…") { model.splitSource = nil; model.showNewProject = true }.keyboardShortcut("n") }
             CommandGroup(replacing: .appSettings) { Button("Settings…") { model.showSettings = true }.keyboardShortcut(",") }
             CommandGroup(replacing: .appTermination) { Button("Quit YasinJr") { Task { await model.recorder.stop(); NSApp.terminate(nil) } }.keyboardShortcut("q").disabled(model.recorder.state == .stopping) }
         }
@@ -128,13 +128,13 @@ struct MenuPanel: View {
                     if recorder.state == .recording { await recorder.stop() }
                     else if let library = model.library { await recorder.start(library: library, localeID: model.settings.localeID, callAudio: model.settings.includeCallAudio, title: "") }
                 }
-            } label: { Label(recorder.state == .recording ? "Stop & prepare notes" : "Start transcription", systemImage: recorder.state == .recording ? "stop.fill" : "mic.fill").frame(maxWidth: .infinity) }
+            } label: { Label(recorder.state == .recording ? "Stop & Prepare Notes" : "Start Transcription", systemImage: recorder.state == .recording ? "stop.fill" : "mic.fill").frame(maxWidth: .infinity) }
             .buttonStyle(JRPrimaryButtonStyle()).tint(.jrBlue).controlSize(.large)
             .disabled(model.managingProjects || model.library?.project == nil || model.library?.project?.archived == true || recorder.state == .preparing || recorder.state == .stopping)
             Text("Your mic starts off. Speech stays local; notes use Codex.").font(.caption2).foregroundStyle(.secondary)
             if recorder.state == .recording {
-                Button { Task { await recorder.toggleMicrophone() } } label: { Label(recorder.micEnabled ? "Mute my microphone" : "Include my voice (mic is off)", systemImage: recorder.micEnabled ? "mic.fill" : "mic.slash.fill") }.disabled(recorder.micChanging)
-                Button("Show capture controls") { model.showCaptureControls() }
+                Button { Task { await recorder.toggleMicrophone() } } label: { Label(recorder.micEnabled ? "Mute My Microphone" : "Include My Voice (Mic Is Off)", systemImage: recorder.micEnabled ? "mic.fill" : "mic.slash.fill") }.disabled(recorder.micChanging)
+                Button("Show Capture Controls") { model.showCaptureControls() }
             }
             if let error = recorder.error { Text(error).font(.caption).foregroundStyle(.red).lineLimit(5) }
             if recorder.needsCapturePermission { CapturePermissionButton() }
@@ -144,8 +144,8 @@ struct MenuPanel: View {
                 }
             }
             Divider()
-            Button { model.splitSource = nil; model.showNewProject = true; showWindow() } label: { Label("New Codex project…", systemImage: "folder.badge.plus") }.disabled(recorder.active)
-            Button { showWindow() } label: { Label("Open workspace", systemImage: "rectangle.split.2x1") }
+            Button { model.splitSource = nil; model.showNewProject = true; showWindow() } label: { Label("New Codex Project…", systemImage: "folder.badge.plus") }.disabled(recorder.active)
+            Button { showWindow() } label: { Label("Open Workspace", systemImage: "rectangle.split.2x1") }
             HStack {
                 Button("Settings…") { model.showSettings = true; showWindow() }
                 Spacer()
@@ -165,7 +165,7 @@ struct MenuProjectPicker: View {
     let disabled: Bool
     private var activeSelection: String? { library.project?.archived == false ? library.selectedID : nil }
     var body: some View {
-        Picker("Codex project", selection: Binding(get: { activeSelection }, set: { library.select($0); model.saveSelection() })) {
+        Picker("Codex Project", selection: Binding(get: { activeSelection }, set: { library.select($0); model.saveSelection() })) {
             if activeSelection == nil {
                 Text(library.projects.contains { !$0.archived } ? "Choose a project" : "No active projects").tag(nil as String?)
             }
@@ -187,6 +187,8 @@ struct WorkspaceView: View {
     @State private var noteToDelete: KnowledgeJob?
     @State private var search = ""
     @State private var showArchived = false
+    @State private var projectPage = 0
+    @State private var notePage = 0
     @State private var showUsage = false
     @State private var showCopyright = false
     @State private var showNote = false
@@ -194,15 +196,16 @@ struct WorkspaceView: View {
     @State private var noteText = ""
     @State private var exportingHandoff = false
     @State private var conversation: ProjectConversation?
-    @State private var callTitle = ""
-    @State private var showCaptureOptions = false
     @State private var revealRequest = 0
     @State private var reportRevealRequest = 0
-    @State private var sourceNotesExpanded = false
+    @State private var documentationExpanded = false
     @State private var settingsRepositoryID: String?
     @State private var queueHelp = "Show the note in progress"
     var selection: KnowledgeJob? { library.jobs.first { $0.id == selectedJob } }
-    func matchingJobs() -> [KnowledgeJob] {
+    private var visibleProjects: [MemoryProject] {
+        library.projectsByRecency.filter { showArchived || !$0.archived }
+    }
+    private func matchingJobs(search: String) -> [KnowledgeJob] {
         let search = search.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !search.isEmpty else { return library.jobs }
         return library.jobs.filter { job in
@@ -256,16 +259,22 @@ struct WorkspaceView: View {
             if args.contains("--preview") {
                 selectedJob = library.jobs.first?.id
                 if args.contains("--current-preview") { tab = "Current" }
-                sourceNotesExpanded = args.contains("--current-expanded-preview")
+                documentationExpanded = args.contains("--current-expanded-preview")
                 if args.contains("--usage-preview") { showUsage = true }
             }
             if ProcessInfo.processInfo.arguments.contains("--settings") || ProcessInfo.processInfo.arguments.contains("--project-settings") { model.showSettings = true }
             WindowSnapshot.scheduleIfRequested()
         }
-        .onChange(of: library.selectedID) { _, _ in
-            search = ""
-            if selection == nil { selectedJob = library.jobs.first?.id }
-            showCaptureOptions = false
+        .onChange(of: library.selectedID, initial: true) { _, id in
+            let page = WorkspacePage(count: visibleProjects.count, index: projectPage)
+            projectPage = visibleProjects.firstIndex { $0.id == id }.map(WorkspacePage.index(containing:)) ?? page.index
+            if let index = library.jobs.firstIndex(where: { $0.id == selectedJob }) {
+                notePage = WorkspacePage.index(containing: index)
+            } else {
+                selectedJob = library.jobs.first?.id
+                notePage = 0
+            }
+            if !search.isEmpty { search = "" }
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let project = library.project, !project.archived else { return false }
@@ -274,11 +283,25 @@ struct WorkspaceView: View {
         }
     }
     var sidebar: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        let projects = visibleProjects
+        let page = WorkspacePage(count: projects.count, index: projectPage)
+        return VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 10) { Image(systemName: "bolt.fill").foregroundStyle(Color.jrSky).font(.title); Text("YasinJr").font(.system(size: 23, weight: .bold)) }.padding(.top, 18)
-            Text("All-in-one workspace").font(.system(size: 9, weight: .semibold)).tracking(1.8).foregroundStyle(.white.opacity(0.6))
             HStack(spacing: 8) {
-                Text("Codex projects").font(.subheadline.bold())
+                Text("All-in-One Workspace").font(.system(size: 9, weight: .semibold)).tracking(1.6)
+                Button { showCopyright = true } label: {
+                    Label("Copyright", systemImage: "c.circle").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .help("Copyright")
+                .popover(isPresented: $showCopyright) {
+                    Text("© 2026 YasinJr")
+                        .font(.callout).textSelection(.enabled).padding(16)
+                }
+            }.foregroundStyle(.white.opacity(0.72))
+            HStack(spacing: 8) {
+                Text("Codex Projects").font(.subheadline.bold())
                 Spacer(minLength: 0)
                 Button {
                     Task { await model.refresh() }
@@ -289,10 +312,12 @@ struct WorkspaceView: View {
                     }.frame(width: 24, height: 24).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .disabled(model.refreshing)
-                    .accessibilityLabel("Refresh projects")
-                    .help("Refresh projects")
+                    .accessibilityLabel("Refresh Projects")
+                    .help("Refresh Projects")
                 Button {
                     showArchived.toggle()
+                    projectPage = visibleProjects.firstIndex { $0.id == library.selectedID }
+                        .map(WorkspacePage.index(containing:)) ?? 0
                     if !showArchived, library.project?.archived == true {
                         library.select(library.projectsByRecency.first(where: { !$0.archived })?.id)
                         model.saveSelection()
@@ -303,12 +328,12 @@ struct WorkspaceView: View {
                         .foregroundStyle(showArchived ? Color.jrSky : .white)
                 }.buttonStyle(.plain)
                     .disabled(recorder.active || model.managingProjects)
-                    .accessibilityLabel(showArchived ? "Hide archived projects" : "Show archived projects")
-                    .help(showArchived ? "Hide archived projects" : "Show archived projects")
+                    .accessibilityLabel(showArchived ? "Hide Archived Projects" : "Show Archived Projects")
+                    .help(showArchived ? "Hide Archived Projects" : "Show Archived Projects")
             }
             ScrollView {
                 VStack(spacing: 6) {
-                    ForEach(library.projectsByRecency.filter { showArchived || !$0.archived }) { p in
+                    ForEach(projects[page.range]) { p in
                         HStack(spacing: 0) {
                             Button { library.select(p.id); model.saveSelection() } label: {
                                 HStack(spacing: 10) {
@@ -339,11 +364,22 @@ struct WorkspaceView: View {
             }
             .frame(maxHeight: .infinity)
             .defaultScrollAnchor(.top, for: .sizeChanges)
+            .id(page.index)
+            .onChange(of: projects.map(\.id)) { oldIDs, newIDs in
+                let oldPage = WorkspacePage(count: oldIDs.count, index: projectPage)
+                let newPage = WorkspacePage(count: newIDs.count, index: projectPage)
+                if let id = library.selectedID, oldIDs[oldPage.range].contains(id) {
+                    projectPage = newIDs.firstIndex(of: id).map(WorkspacePage.index(containing:)) ?? newPage.index
+                } else { projectPage = newPage.index }
+            }
+            if page.count > 1 {
+                WorkspacePagination(page: page, name: "Projects") { projectPage = $0 }
+            }
 
             VStack(alignment: .leading, spacing: 8) {
                 if let activity = model.processing { organizingCard(activity) }
                 VStack(alignment: .leading, spacing: 14) {
-                    Button { model.splitSource = nil; model.showNewProject = true } label: { Label("New project", systemImage: "plus") }
+                    Button { model.splitSource = nil; model.showNewProject = true } label: { Label("New Project", systemImage: "plus") }
                         .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).disabled(recorder.active || model.managingProjects)
                     Divider().overlay(.white.opacity(0.15))
                     Button { model.showSettings = true } label: { Label("Settings", systemImage: "gearshape") }.buttonStyle(.plain)
@@ -386,11 +422,17 @@ struct WorkspaceView: View {
         search = ""
         tab = "Notes"
         selectedJob = id
+        if let index = library.jobs.firstIndex(where: { $0.id == id }) {
+            notePage = WorkspacePage.index(containing: index)
+        }
         revealRequest += 1
     }
 
     private func selectForNotification(_ project: MemoryProject) {
         if project.archived { showArchived = true }
+        if let index = visibleProjects.firstIndex(where: { $0.id == project.id }) {
+            projectPage = WorkspacePage.index(containing: index)
+        }
         if library.selectedID != project.id {
             library.select(project.id)
             model.saveSelection()
@@ -450,19 +492,10 @@ struct WorkspaceView: View {
             ProjectActionsButton(library: library, assignee: model.actionAssignee, open: openAction,
                                  resolve: model.resolveAction, reopen: model.reopenAction)
             Button { darkAppearance.toggle() } label: {
-                Label(colorScheme == .dark ? "Switch to Light theme" : "Switch to Dark theme",
+                Label(colorScheme == .dark ? "Switch to Light Theme" : "Switch to Dark Theme",
                       systemImage: colorScheme == .dark ? "sun.max" : "moon")
                     .labelStyle(.iconOnly)
-            }.help(colorScheme == .dark ? "Switch to Light theme" : "Switch to Dark theme")
-            Button { if let p = library.project { model.openProject(p) } } label: { Label("Open in Codex", systemImage: "arrow.up.right") }
-                .buttonStyle(.plain).font(.caption).padding(.leading, 8)
-            Button { showCopyright = true } label: { Label("Copyright", systemImage: "c.circle").labelStyle(.iconOnly) }
-                .buttonStyle(.plain).padding(.leading, 12)
-                .help("Copyright")
-                .popover(isPresented: $showCopyright) {
-                    Text("© 2026 YasinJr")
-                        .font(.callout).textSelection(.enabled).padding(16)
-                }
+            }.help(colorScheme == .dark ? "Switch to Light Theme" : "Switch to Dark Theme")
         }.padding(.horizontal, 28).frame(height: 48).background(Color.jrSurface)
     }
     private func projectHeader(_ project: MemoryProject) -> some View {
@@ -475,56 +508,38 @@ struct WorkspaceView: View {
                 if let started = recorder.started, recorder.state == .recording {
                     Text(started, style: .timer).font(.caption.monospacedDigit())
                 }
-                Button("Capture controls") { model.showCaptureControls() }.font(.caption)
+                Button("Capture Controls") { model.showCaptureControls() }.font(.caption)
                     .disabled(recorder.state != .recording)
             }
             if recorder.needsCapturePermission { CapturePermissionButton() }
-            Button { model.startChat(in: project) } label: { Label("Start Chat", systemImage: "bubble.left.and.text.bubble.right") }
-                .buttonStyle(JRPrimaryButtonStyle())
-                .disabled(model.managingProjects || CodexDesktopLink.newChat(in: project) == nil)
-                .help(project.host.isLocal ? "Open a new chat in this project" : "Start remote project chats in Codex")
+            Button {
+                do { conversation = try model.projectConversation(in: project) }
+                catch { model.error = error.localizedDescription }
+            } label: {
+                Label("Start Chat", systemImage: "bubble.left.and.text.bubble.right")
+            }
+            .buttonStyle(JRPrimaryButtonStyle())
+            .disabled(project.archived || project.root == nil || model.managingProjects)
+            .help("Start a Codex chat with this project’s current references")
             Button {
                 Task {
                     if recorder.state == .recording { await recorder.stop() }
-                    else { await recorder.start(library: library, localeID: model.settings.localeID, callAudio: model.settings.includeCallAudio, title: callTitle) }
+                    else { await recorder.start(library: library, localeID: model.settings.localeID, callAudio: model.settings.includeCallAudio, title: "") }
                 }
             } label: {
-                Label(recorder.state == .recording ? "Stop & prepare notes" : "Start transcription",
+                Label(recorder.state == .recording ? "Stop & Prepare Notes" : "Start Transcription",
                       systemImage: recorder.state == .recording ? "stop.fill" : "mic.fill")
             }.buttonStyle(JRPrimaryButtonStyle())
                 .disabled(model.managingProjects || recorder.state == .preparing || recorder.state == .stopping || project.archived)
-            Button { showCaptureOptions = true } label: { Image(systemName: "ellipsis.circle") }
-                .accessibilityLabel("Capture options")
-                .help("Capture options")
-                .popover(isPresented: $showCaptureOptions) { captureOptions }
         }
     }
 
-    private var captureOptions: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Capture options").font(.headline)
-            if recorder.active {
-                Text(recorder.message).font(.caption)
-                if recorder.state == .recording {
-                    Button(recorder.micEnabled ? "Mute my mic" : "Include my voice") {
-                        Task { await recorder.toggleMicrophone() }
-                    }.disabled(recorder.micChanging)
-                }
-            } else {
-                TextField("Conversation title (optional)", text: $callTitle)
-                    .textFieldStyle(.roundedBorder)
-                Label(model.settings.localeID, systemImage: "globe").font(.caption)
-                Text(model.settings.includeCallAudio ? "Mac audio is included. Your mic starts off." : "Your mic starts off.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }.padding(16).frame(width: 300)
-    }
     var workspaceTools: some View {
         HStack {
-            Picker("View", selection: $tab) { Text(library.pendingCount > 0 ? "Notes · \(library.pendingCount) pending" : "Notes").tag("Notes"); Text("Current status").tag("Current") }.pickerStyle(.segmented).labelsHidden().frame(width: 290)
+            Picker("View", selection: $tab) { Text(library.pendingCount > 0 ? "Notes · \(library.pendingCount) pending" : "Notes").tag("Notes"); Text("Current Status").tag("Current") }.pickerStyle(.segmented).labelsHidden().frame(width: 290)
             Spacer()
-            Button { showNote = true } label: { Label("Add note", systemImage: "square.and.pencil") }.disabled(library.project?.archived == true)
-            Button { chooseFiles() } label: { Label(model.importing ? "Importing…" : "Import files or folders", systemImage: "tray.and.arrow.down") }
+            Button { showNote = true } label: { Label("Add Note", systemImage: "square.and.pencil") }.disabled(library.project?.archived == true)
+            Button { chooseFiles() } label: { Label(model.importing ? "Importing…" : "Import Files or Folders", systemImage: "tray.and.arrow.down") }
                 .disabled(library.project?.archived == true || model.importing || model.managingProjects)
             Button { if let project = library.project { saveHandoff(for: project) } } label: {
                 if exportingHandoff { ProgressView().controlSize(.small).accessibilityLabel("Preparing handoff") }
@@ -535,19 +550,24 @@ struct WorkspaceView: View {
         }.controlSize(.regular)
     }
     var inboxPanel: some View {
-        let jobs = matchingJobs()
+        let jobs = matchingJobs(search: search)
         let ids = jobs.map(\.id)
+        let page = WorkspacePage(count: jobs.count, index: notePage)
         return HSplitView {
             ScrollViewReader { proxy in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        TextField("Search project knowledge", text: $search).textFieldStyle(.roundedBorder)
+                        TextField("Search Project Knowledge", text: Binding(get: { search }, set: searchNotes))
+                            .textFieldStyle(.roundedBorder)
                         Button {
-                            if let selectedJob { proxy.scrollTo(selectedJob, anchor: .center) }
+                            if let selectedJob, let index = ids.firstIndex(of: selectedJob) {
+                                notePage = WorkspacePage.index(containing: index)
+                                revealRequest += 1
+                            }
                         } label: { Image(systemName: "scope") }
-                            .disabled(selectedJob == nil)
-                            .accessibilityLabel("Show selected note")
-                            .help("Show selected note")
+                            .disabled(selectedJob.map(ids.contains) != true)
+                            .accessibilityLabel("Show Selected Note")
+                            .help("Show Selected Note")
                         Button {
                             Task { await model.syncChats(force: true) }
                         } label: {
@@ -557,7 +577,7 @@ struct WorkspaceView: View {
                             }.frame(width: 16, height: 16)
                         }
                         .disabled(model.syncingChats || model.managingProjects || library.project?.archived == true)
-                        .accessibilityLabel(model.syncingChats ? "Syncing Codex chats" : "Refresh Codex chats")
+                        .accessibilityLabel(model.syncingChats ? "Syncing Codex chats" : "Refresh Codex Chats")
                         .help("Check Codex chats now. Active chats wait for a quiet window.")
                     }.padding(.horizontal, 12).padding(.top, 12)
                     Text(jobs.count == 1 && library.jobs.count == 1 ? "1 note" : jobs.count == library.jobs.count ? "\(jobs.count) notes" : "\(jobs.count) of \(library.jobs.count) notes")
@@ -566,19 +586,33 @@ struct WorkspaceView: View {
                         VStack(spacing: 8) {
                             Image(systemName: library.jobs.isEmpty ? "tray" : "magnifyingglass").font(.title2)
                             Text(library.jobs.isEmpty ? "No notes yet" : "No matching notes").font(.callout)
-                            if !search.isEmpty { Button("Clear search") { search = "" }.font(.caption) }
+                            if !search.isEmpty { Button("Clear Search") { searchNotes("") }.font(.caption) }
                         }.foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         List(selection: $selectedJob) {
-                            ForEach(jobs) { job in
+                            ForEach(jobs[page.range]) { job in
                                 noteRow(job).tag(job.id).id(job.id)
                             }
                         }.listStyle(.inset).scrollContentBackground(.hidden)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if page.count > 1 {
+                            WorkspacePagination(page: page, name: "Notes") { index in
+                                notePage = index
+                                let nextPage = WorkspacePage(count: jobs.count, index: index)
+                                selectedJob = jobs[nextPage.range].first?.id
+                                revealRequest += 1
+                            }.padding([.horizontal, .bottom], 12)
+                        }
                     }
                 }
                 .onChange(of: ids, initial: true) { _, ids in
-                    if selectedJob.map(ids.contains) != true { selectedJob = ids.first }
+                    if let selectedJob, let index = ids.firstIndex(of: selectedJob) {
+                        notePage = WorkspacePage.index(containing: index)
+                    } else {
+                        let page = WorkspacePage(count: ids.count, index: notePage)
+                        notePage = page.index
+                        selectedJob = ids[page.range].first
+                    }
                 }
                 .onChange(of: revealRequest, initial: true) { _, request in
                     if request > 0, let selectedJob {
@@ -591,10 +625,18 @@ struct WorkspaceView: View {
                     VStack(alignment: .leading, spacing: 10) { preview(job) }
                         .id(job.id)
                 } else {
-                    ContentUnavailableView("Select a note", systemImage: "doc.text.magnifyingglass")
+                    ContentUnavailableView("Select a Note", systemImage: "doc.text.magnifyingglass")
                 }
             }.padding(18).frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }.background(Color.jrSurface, in: RoundedRectangle(cornerRadius: 14)).clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func searchNotes(_ query: String) {
+        search = query
+        notePage = 0
+        let firstPage = matchingJobs(search: query).prefix(WorkspacePage.size)
+        if !firstPage.contains(where: { $0.id == selectedJob }) { selectedJob = firstPage.first?.id }
+        revealRequest += 1
     }
 
     private func noteRow(_ job: KnowledgeJob) -> some View {
@@ -648,10 +690,10 @@ struct WorkspaceView: View {
             JobReferenceView(job: job)
             Spacer(minLength: 0)
             if let id = job.sourceChatID, let url = URL(string: "codex://threads/\(id)") {
-                Link("Source chat", destination: url).font(.caption)
+                Link("Source Chat", destination: url).font(.caption)
             }
             if job.threadID != nil {
-                Button("Open chat") { model.openChat(job) }.font(.caption).disabled(job.state == .processing)
+                Button("Open Chat") { model.openChat(job) }.font(.caption).disabled(job.state == .processing)
             }
             Button { noteToDelete = job } label: {
                 Label("Delete Note", systemImage: "trash").labelStyle(.iconOnly)
@@ -659,14 +701,15 @@ struct WorkspaceView: View {
             .help("Delete Note…")
             .disabled(!model.canDeleteNote(job))
         }
-        if job.state == .complete, let result = try? Disk.load(StructuredKnowledge.self, library.historyURL(job).appendingPathComponent("knowledge.json")) {
+        if job.state == .complete {
+            let markdown = job.includingOriginalFile(in: library.read(job))
             if job.notesEdited == true {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Updated in Codex or your editor", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(Color.jrBlue)
-                    ScrollView { MarkdownNotes(text: job.includingOriginalFile(in: library.read(job)), scrollable: false) }
-                        .frame(maxHeight: .infinity).layoutPriority(1)
-                }
-            } else { KnowledgePreview(document: result, date: job.created, originalPath: job.originalPath) }
+                Label("Updated in Codex or Your Editor", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundStyle(Color.jrBlue)
+            }
+            KnowledgePreview(note: NoteReadingContent(markdown: markdown, fallbackTitle: job.conciseName),
+                             date: job.created, baseURL: URL(fileURLWithPath: library.historyURL(job).path, isDirectory: true),
+                             projectSources: library.jobs.filter { $0.state == .complete })
         } else {
             Text(job.title).font(.title3.bold()).foregroundStyle(Color.jrHeading)
             if hasSource && filePreview {
@@ -687,14 +730,14 @@ struct WorkspaceView: View {
         }
         if let error = job.error { Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
         HStack {
-            if job.state == .failed || job.state == .pending { Button(job.state == .pending ? "Create AI notes" : "Retry") { model.retry(job) }.disabled(model.processingTitle != nil) }
-            if job.state == .complete, job.extractionComplete, job.cleanupPending || job.error != nil, FileManager.default.fileExists(atPath: library.stageURL(job).path) { Button("Retry cleanup") { do { var copy = job; copy.cleanupPending = true; try library.update(copy); model.runQueue() } catch { model.error = error.localizedDescription } } }
-            if job.state == .complete, !job.extractionComplete { Button("Reviewed — remove originals") { do { try library.confirmReviewed(job) } catch { model.error = error.localizedDescription } } }
+            if job.state == .failed || job.state == .pending { Button(job.state == .pending ? "Create AI Notes" : "Retry") { model.retry(job) }.disabled(model.processingTitle != nil) }
+            if job.state == .complete, job.extractionComplete, job.cleanupPending || job.error != nil, FileManager.default.fileExists(atPath: library.stageURL(job).path) { Button("Retry Cleanup") { do { var copy = job; copy.cleanupPending = true; try library.update(copy); model.runQueue() } catch { model.error = error.localizedDescription } } }
+            if job.state == .complete, !job.extractionComplete { Button("Reviewed — Remove Originals") { do { try library.confirmReviewed(job) } catch { model.error = error.localizedDescription } } }
             Spacer()
             if job.state == .attached && job.cleanupPending {
-                Button("Retry cleanup") { model.retryAttachmentCleanup(job) }
+                Button("Retry Cleanup") { model.retryAttachmentCleanup(job) }
             }
-            if hasSource { Button("Show source in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) } }
+            if hasSource { Button("Show Source in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) } }
         }.font(.caption)
     }
     @ViewBuilder var currentPanel: some View {
@@ -702,35 +745,19 @@ struct WorkspaceView: View {
             let saved = library.savedProjectStatus(for: project)
             VStack(alignment: .leading, spacing: 14) {
                 projectStatusCard(project, saved: saved)
-                DisclosureGroup {
-                    if let handoff = saved?.handoffMarkdown {
-                        reportMarkdown(handoff, project: project)
+                DisclosureGroup(isExpanded: $documentationExpanded) {
+                    if let documentation = saved?.handoffMarkdown {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if saved?.usesProjectDocumentation != true {
+                                Text("Refresh Report to update this documentation.").font(.callout).foregroundStyle(.secondary)
+                            }
+                            reportWithReferences(documentation, project: project, formattedBlocks: true)
+                        }
                     } else {
                         Text("Available after the next report update.").foregroundStyle(.secondary)
                     }
                 } label: {
-                    Label("Detailed project handoff", systemImage: "list.bullet.rectangle")
-                }
-                DisclosureGroup(isExpanded: $sourceNotesExpanded) {
-                    MarkdownNotes(text: library.briefing(project), scrollable: false, readingLayout: true)
-                } label: {
-                    Label("Recent source notes", systemImage: "doc.on.doc")
-                }
-                DisclosureGroup {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(model.chatSyncStatus).font(.callout).foregroundStyle(.secondary)
-                            Spacer()
-                            Button(model.syncingChats ? "Checking…" : "Sync chats now") {
-                                Task { await model.syncChats(force: true) }
-                            }.fixedSize().disabled(model.syncingChats || model.managingProjects)
-                        }
-                        Divider()
-                        let text = library.chatReport(project).replacingOccurrences(of: "## Codex chat activity\n\n", with: "")
-                        MarkdownNotes(text: text, scrollable: false, readingLayout: true)
-                    }
-                } label: {
-                    Label("Codex chat activity", systemImage: "bubble.left.and.bubble.right")
+                    Label("Project Documentation", systemImage: "list.bullet.rectangle")
                 }
             }
             .disclosureGroupStyle(StatusDisclosureStyle())
@@ -749,7 +776,7 @@ struct WorkspaceView: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Label("Project briefing", systemImage: "text.bubble")
+                    Label("Project Briefing", systemImage: "text.bubble")
                         .font(.title3.bold()).foregroundStyle(Color.jrHeading)
                         .accessibilityAddTraits(.isHeader)
                     if let saved {
@@ -759,20 +786,11 @@ struct WorkspaceView: View {
                 }
                 Spacer(minLength: 12)
                 if busy { ProgressView().controlSize(.small) }
-                Button(busy ? "Updating report…" : queued ? "Report queued" : saved == nil ? "Generate report" : "Refresh report") {
+                Button(busy ? "Updating Report…" : queued ? "Report Queued" : saved == nil ? "Generate Report" : "Refresh Report") {
                     model.requestProjectStatus(project, requested: true)
                 }
                 .fixedSize()
                 .disabled(busy || queued || !hasEvidence || project.archived || model.managingProjects)
-                Button {
-                    do { conversation = try model.projectConversation(in: project) }
-                    catch { model.error = error.localizedDescription }
-                } label: {
-                    Label("Open Chat", systemImage: "bubble.left.and.text.bubble.right")
-                }
-                .fixedSize()
-                .disabled(project.archived || project.root == nil || model.managingProjects)
-                .help("Start a Codex chat with this project’s current references")
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 15)
@@ -783,7 +801,7 @@ struct WorkspaceView: View {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Label("Quick summary", systemImage: "bolt.fill")
+                        Label("Quick Summary", systemImage: "bolt.fill")
                             .font(.headline).foregroundStyle(Color.jrHeading)
                             .accessibilityAddTraits(.isHeader)
                         Spacer()
@@ -792,10 +810,10 @@ struct WorkspaceView: View {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(summary.clipboardText, forType: .string)
                             } label: {
-                                Label("Copy Quick summary", systemImage: "doc.on.doc")
+                                Label("Copy Quick Summary", systemImage: "doc.on.doc")
                                     .labelStyle(.iconOnly)
                             }
-                            .help("Copy Quick summary")
+                            .help("Copy Quick Summary")
                         }
                     }
                     if stale {
@@ -822,10 +840,10 @@ struct WorkspaceView: View {
                 .background(Color.jrBlue.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
                 if let saved {
                     Divider()
-                    Text("Project status report")
+                    Text("Project Status Report")
                         .font(.headline).foregroundStyle(Color.jrHeading)
                         .accessibilityAddTraits(.isHeader)
-                    reportMarkdown(saved.markdown, project: project)
+                    reportWithReferences(saved.markdown, project: project)
                 } else {
                     Text(busy ? "Reading saved project evidence." : queued ? "The report will update after the note queue." : "Add a note or sync a completed chat to build the report.")
                         .foregroundStyle(.secondary)
@@ -840,28 +858,47 @@ struct WorkspaceView: View {
         }
     }
 
-    private func quickSummaryReferences(_ references: [String], project: MemoryProject) -> some View {
-        let folder = library.folder(project)
-        let links = references.joined(separator: " · ")
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let text = (try? AttributedString(markdown: links, options: options,
-                                          baseURL: folder.appendingPathComponent("current", isDirectory: true)))
-            ?? AttributedString(links)
-        return HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("References").fontWeight(.semibold).foregroundStyle(.secondary)
-            Text(text).lineSpacing(4)
-                .fixedSize(horizontal: false, vertical: true)
-                .environment(\.openURL, reportSourceOpening(for: folder))
+    private func reportWithReferences(_ markdown: String, project: MemoryProject, formattedBlocks: Bool = false) -> some View {
+        let report = QuickSummaryContent(markdown: markdown)
+        return VStack(alignment: .leading, spacing: 12) {
+            reportMarkdown(report.bodyMarkdown, project: project, formattedBlocks: formattedBlocks)
+            if !report.references.isEmpty {
+                Divider()
+                quickSummaryReferences(report.references, project: project)
+            }
         }
-        .font(.caption)
     }
 
-    private func reportMarkdown(_ text: String, project: MemoryProject) -> some View {
+    private func quickSummaryReferences(_ references: [String], project: MemoryProject) -> some View {
         let folder = library.folder(project)
-        let body = text.split(separator: "\n", omittingEmptySubsequences: false).drop(while: { $0.hasPrefix("# ") || $0.isEmpty })
-            .joined(separator: "\n")
+        return ReferencesFooter(links: references.joined(separator: " · "),
+                                baseURL: folder.appendingPathComponent("current", isDirectory: true))
+            .environment(\.openURL, reportSourceOpening(for: folder))
+    }
+
+    private func reportMarkdown(_ text: String, project: MemoryProject, formattedBlocks: Bool = false) -> some View {
+        let folder = library.folder(project)
+        let labels = [
+            "## Where things stand": "## Where Things Stand", "## What got done": "## What Got Done",
+            "## What’s blocked": "## What’s Blocked", "## What to do next": "## What to Do Next",
+            "## Workstream progress": "## Workstream Progress", "## Decisions and rationale": "## Decisions and Rationale",
+            "## Risks and open questions": "## Risks and Open Questions", "## Handoff and next actions": "## Handoff and Next Actions"
+        ]
+        let quickLabels = [
+            "Technical readiness": "Technical Readiness", "Delivery and approval": "Delivery and Approval",
+            "Next action": "Next Action", "Waiting on": "Waiting On", "Decision needed": "Decision Needed"
+        ]
+        let body = text.split(separator: "\n", omittingEmptySubsequences: false)
+            .drop(while: { $0.hasPrefix("# ") || $0.isEmpty })
+            .map { line -> String in
+                if let label = labels[String(line)] { return label }
+                if let (old, new) = quickLabels.first(where: { line.hasPrefix("- **\($0.key)**") }) {
+                    return "- **\(new)**" + line.dropFirst("- **\(old)**".count)
+                }
+                return String(line)
+            }.joined(separator: "\n")
         return MarkdownNotes(text: body, scrollable: false, baseURL: folder.appendingPathComponent("current", isDirectory: true),
-                             readingLayout: true)
+                             readingLayout: true, formattedBlocks: formattedBlocks)
             .environment(\.openURL, reportSourceOpening(for: folder))
     }
 
@@ -877,7 +914,7 @@ struct WorkspaceView: View {
         }
     }
     var emptyWorkspace: some View {
-        VStack(alignment: .leading, spacing: 18) { Image(systemName: "bolt.fill").font(.system(size: 40)).foregroundStyle(Color.jrBlue); Text("Your projects. Connected.").font(.title.bold()).foregroundStyle(Color.jrHeading); Text("Connect to Codex to see your projects, or create a new project to begin collecting knowledge.").foregroundStyle(.secondary); Button("Create a Codex project") { model.splitSource = nil; model.showNewProject = true }.buttonStyle(JRPrimaryButtonStyle()); Button("Connection settings") { model.showSettings = true } }.frame(maxWidth: .infinity, minHeight: 300, alignment: .leading).padding(30).background(Color.jrSurface, in: RoundedRectangle(cornerRadius: 14))
+        VStack(alignment: .leading, spacing: 18) { Image(systemName: "bolt.fill").font(.system(size: 40)).foregroundStyle(Color.jrBlue); Text("Your projects. Connected.").font(.title.bold()).foregroundStyle(Color.jrHeading); Text("Connect to Codex to see your projects, or create a new project to begin collecting knowledge.").foregroundStyle(.secondary); Button("Create a Codex Project") { model.splitSource = nil; model.showNewProject = true }.buttonStyle(JRPrimaryButtonStyle()); Button("Connection Settings") { model.showSettings = true } }.frame(maxWidth: .infinity, minHeight: 300, alignment: .leading).padding(30).background(Color.jrSurface, in: RoundedRectangle(cornerRadius: 14))
     }
     @ViewBuilder var errorBanner: some View {
         if let error = model.error ?? library.error ?? recorder.error {
@@ -890,7 +927,7 @@ struct WorkspaceView: View {
         }
     }
     var noteSheet: some View {
-        VStack(alignment: .leading, spacing: 18) { Text("Add to project knowledge").font(.title2.bold()).foregroundStyle(Color.jrHeading); TextField("Note title", text: $noteTitle).textFieldStyle(.roundedBorder); TextEditor(text: $noteText).font(.body).border(Color.gray.opacity(0.2)); Text("Codex will organize this note in a new project chat, then remove the temporary text.").font(.caption).foregroundStyle(.secondary); HStack { Button("Cancel") { showNote = false }; Spacer(); Button("Organize note") { do { _ = try library.addText(title: noteTitle, text: noteText); showNote = false; noteTitle = ""; noteText = "" } catch { model.error = error.localizedDescription } }.buttonStyle(JRPrimaryButtonStyle()).disabled(noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) } }.padding(28).frame(width: 650, height: 480)
+        VStack(alignment: .leading, spacing: 18) { Text("Add to Project Knowledge").font(.title2.bold()).foregroundStyle(Color.jrHeading); TextField("Note Title", text: $noteTitle).textFieldStyle(.roundedBorder); TextEditor(text: $noteText).font(.body).border(Color.gray.opacity(0.2)); Text("Codex will organize this note in a new project chat, then remove the temporary text.").font(.caption).foregroundStyle(.secondary); HStack { Button("Cancel") { showNote = false }; Spacer(); Button("Organize Note") { do { _ = try library.addText(title: noteTitle, text: noteText); showNote = false; noteTitle = ""; noteText = "" } catch { model.error = error.localizedDescription } }.buttonStyle(JRPrimaryButtonStyle()).disabled(noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) } }.padding(28).frame(width: 650, height: 480)
     }
     func chooseFiles() { guard let p = library.project else { return }; let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.canChooseDirectories = true; panel.prompt = "Import"; if panel.runModal() == .OK { model.importFiles(panel.urls, project: p) } }
 
@@ -910,76 +947,111 @@ struct WorkspaceView: View {
     }
 }
 
+private struct WorkspacePagination: View {
+    let page: WorkspacePage
+    let name: String
+    let navigate: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { navigate(page.index - 1) } label: {
+                Label("Previous Page", systemImage: "chevron.left").labelStyle(.iconOnly)
+            }
+            .disabled(page.index == 0)
+            .help("Previous Page")
+            Spacer(minLength: 0)
+            Text("Page \(page.index + 1) of \(page.count)").monospacedDigit()
+                .accessibilityLabel("\(name), Page \(page.index + 1) of \(page.count)")
+            Spacer(minLength: 0)
+            Button { navigate(page.index + 1) } label: {
+                Label("Next Page", systemImage: "chevron.right").labelStyle(.iconOnly)
+            }
+            .disabled(page.index + 1 == page.count)
+            .help("Next Page")
+        }.font(.caption)
+    }
+}
+
 struct KnowledgePreview: View {
-    let document: StructuredKnowledge
+    let note: NoteReadingContent
     let date: Date
-    let originalPath: String?
+    let baseURL: URL
+    let projectSources: [KnowledgeJob]
     @State private var view = "TL;DR"
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(document.title).font(.system(size: 22, weight: .bold)).foregroundStyle(Color.jrHeading)
-                .lineLimit(2).help(document.title)
+            Text(note.title).font(.system(size: 22, weight: .bold)).foregroundStyle(Color.jrHeading)
+                .lineLimit(2).help(note.title)
             Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
-            Picker("Notes view", selection: $view) { Text("TL;DR").tag("TL;DR"); Text("Next steps").tag("Next steps"); Text("Details").tag("Details") }.pickerStyle(.segmented).labelsHidden()
+            Picker("Note View", selection: $view) {
+                Text("TL;DR").tag("TL;DR")
+                Text("Details").tag("Details")
+            }.pickerStyle(.segmented).labelsHidden()
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 18) {
                     if view == "TL;DR" {
-                        let points = document.tldr?.isEmpty == false ? document.tldr! : Array(document.highlights.prefix(3))
-                        if points.isEmpty { Text(document.summary).font(.callout).textSelection(.enabled) }
-                        else { bullets(Array(points.prefix(3))) }
-                        if let first = document.suggestions?.first { VStack(alignment: .leading, spacing: 8) { Label("Suggested next step", systemImage: "arrow.right.circle").font(.caption.bold()).foregroundStyle(Color.jrBlue); Text(first).font(.callout).textSelection(.enabled) }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Color.jrCanvas, in: RoundedRectangle(cornerRadius: 10)) }
-                    } else if view == "Next steps" {
-                        if let suggestions = document.suggestions, !suggestions.isEmpty { section("Suggestions", values: Array(suggestions.prefix(3))) }
-                        if document.actions.isEmpty { Text("No action items were agreed in this source.").font(.caption).foregroundStyle(.secondary) }
-                        else {
-                            Text("Agreed actions").font(.headline).foregroundStyle(Color.jrHeading)
-                            ForEach(Array(document.actions.enumerated()), id: \.offset) { _, action in
-                                VStack(alignment: .leading, spacing: 6) { Text(action.task).font(.callout.weight(.medium)); Text("\(action.owner) · \(action.due)").font(.caption).foregroundStyle(.secondary); Text(action.evidence).font(.caption2).foregroundStyle(.secondary) }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.jrCanvas, in: RoundedRectangle(cornerRadius: 8))
-                            }
+                        section("Key Points", markdown: note.keyPoints, empty: "No key points were saved.")
+                        section("Project Context", markdown: note.projectContext,
+                                empty: "No project interpretation was saved for this note.")
+                        let links = projectSources.compactMap { source in
+                            note.projectContext.range(of: source.reference, options: .caseInsensitive)
+                                .map { _ in "[\(source.reference)](../\(source.id)/notes.md)" }
                         }
-                        section("Open questions", values: document.openQuestions)
+                        if !links.isEmpty {
+                            Divider()
+                            ReferencesFooter(links: links.joined(separator: " · "), baseURL: baseURL)
+                        }
                     } else {
-                        Text(document.summary).font(.callout).textSelection(.enabled)
-                        section("Decisions", values: document.decisions.map { "\($0.text) — \($0.evidence)" })
-                        if !document.attendees.isEmpty {
-                            Text("Attendees").font(.headline).foregroundStyle(Color.jrHeading)
-                            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
-                                GridRow { Text("NAME"); Text("ROLE") }.font(.caption2.bold()).foregroundStyle(.secondary)
-                                ForEach(Array(document.attendees.enumerated()), id: \.offset) { _, a in GridRow { Text(a.name); Text(a.role) }.font(.caption) }
-                            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.jrCanvas, in: RoundedRectangle(cornerRadius: 8))
+                        section("Source Summary", markdown: note.sourceSummary, empty: "No source summary was saved.")
+                        section("Company Context", markdown: note.companyContext, empty: "No company search was recorded.")
+                        if !note.references.isEmpty {
+                            Divider()
+                            ReferencesFooter(links: note.references.components(separatedBy: "\n").joined(separator: " · "),
+                                             baseURL: baseURL)
                         }
-                        ForEach(Array(document.topics.enumerated()), id: \.offset) { _, topic in VStack(alignment: .leading, spacing: 8) { Text(topic.heading).font(.headline).foregroundStyle(Color.jrHeading); Text(topic.body).font(.caption).textSelection(.enabled); Text(topic.evidence).font(.caption2).foregroundStyle(.secondary) } }
-                        section("Caveats", values: document.warnings)
                     }
-                    NoteCompanyContext(originalPath: originalPath, status: document.companyStatus,
-                                       sources: document.companySources ?? [])
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.id(view).frame(maxHeight: .infinity).layoutPriority(1)
         }
     }
-    func bullets(_ values: [String], small: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 12) { ForEach(Array(values.enumerated()), id: \.offset) { _, value in HStack(alignment: .top, spacing: 9) { Text("•").foregroundStyle(Color.jrBlue); Text(value).textSelection(.enabled) }.font(small ? .caption : .callout) } }
+
+    private func section(_ title: String, markdown: String, empty: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline).foregroundStyle(Color.jrHeading).accessibilityAddTraits(.isHeader)
+            if markdown.isEmpty {
+                Text(empty).font(.callout).foregroundStyle(.secondary)
+            } else {
+                MarkdownNotes(text: markdown, scrollable: false, baseURL: baseURL, readingLayout: true, formattedBlocks: true)
+            }
+        }
     }
-    @ViewBuilder func section(_ title: String, values: [String]) -> some View { if !values.isEmpty { VStack(alignment: .leading, spacing: 10) { Text(title).font(.headline).foregroundStyle(Color.jrHeading); bullets(values, small: true) } } }
 }
-struct NoteCompanyContext: View {
-    let originalPath: String?
-    var status: String? = nil
-    var sources: [String] = []
+
+private struct ReferencesFooter: View {
+    let links: String
+    let baseURL: URL
 
     var body: some View {
-        let items = (originalPath.map { ["Original file · \($0)"] } ?? []) + sources
-        if status?.isEmpty == false || !items.isEmpty {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        let text = (try? AttributedString(markdown: links, options: options, baseURL: baseURL))
+            ?? AttributedString(links)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("References").fontWeight(.semibold).foregroundStyle(.secondary)
+            Text(text).lineSpacing(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }.font(.caption)
+    }
+}
+
+struct NoteCompanyContext: View {
+    let originalPath: String?
+
+    var body: some View {
+        if let originalPath {
             VStack(alignment: .leading, spacing: 8) {
                 Divider()
-                Label("Company context", systemImage: "building.2").font(.caption.bold()).foregroundStyle(Color.jrBlue)
-                if let status, !status.isEmpty { Text(status).foregroundStyle(.secondary).textSelection(.enabled) }
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .top, spacing: 9) {
-                        Text("•").foregroundStyle(Color.jrBlue)
-                        Text(item).textSelection(.enabled)
-                    }
-                }
+                Label("Company Context", systemImage: "building.2").font(.caption.bold()).foregroundStyle(Color.jrBlue)
+                Text("Original File · \(originalPath)").textSelection(.enabled)
             }.font(.caption)
         }
     }
@@ -1031,6 +1103,13 @@ struct MarkdownNotes: View {
     var scrollable = true
     var baseURL: URL? = nil
     var readingLayout = false
+    var formattedBlocks = false
+
+    private enum Block {
+        case line(String)
+        case code(String)
+        case table([[String]])
+    }
 
     var body: some View {
         if scrollable {
@@ -1041,36 +1120,111 @@ struct MarkdownNotes: View {
     }
 
     private var content: some View {
-        let lines = text.components(separatedBy: "\n")
-        let visible = readingLayout ? lines.filter { !$0.isEmpty } : lines
-        return VStack(alignment: .leading, spacing: readingLayout ? 10 : 8) {
-            ForEach(Array(visible.enumerated()), id: \.offset) { offset, line in
-                if line.hasPrefix("# ") {
-                    Text(String(line.dropFirst(2))).font(.title3.bold()).foregroundStyle(Color.jrHeading)
-                } else if line.hasPrefix("## ") {
-                    if readingLayout && offset > 0 { Divider().padding(.top, 6) }
-                    Text(String(line.dropFirst(3))).font(.headline).foregroundStyle(Color.jrHeading)
-                        .padding(.top, readingLayout ? (offset == 0 ? 0 : 4) : 8)
-                        .accessibilityAddTraits(.isHeader)
-                } else if readingLayout && line.hasPrefix("### ") {
-                    Text(String(line.dropFirst(4))).font(.subheadline.bold()).foregroundStyle(Color.jrHeading)
-                        .padding(.top, 4)
-                        .accessibilityAddTraits(.isHeader)
-                } else if line.hasPrefix("| ") {
-                    Text(line).font(.system(.caption, design: .monospaced))
-                } else if readingLayout && line.hasPrefix("- ") {
-                    HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Text("•").foregroundStyle(Color.jrBlue).accessibilityHidden(true)
-                        paragraph(String(line.dropFirst(2)))
+        VStack(alignment: .leading, spacing: readingLayout ? 10 : 8) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { offset, block in
+                switch block {
+                case .line(let line):
+                    textLine(line, offset: offset)
+                case .code(let code):
+                    ScrollView(.horizontal) {
+                        Text(code).font(.system(.callout, design: .monospaced))
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                } else if scrollable || !line.isEmpty {
-                    paragraph(line)
+                    .padding(10).background(Color.jrCanvas, in: RoundedRectangle(cornerRadius: 6))
+                case .table(let rows):
+                    ScrollView(.horizontal) {
+                        Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 7) {
+                            ForEach(rows.indices, id: \.self) { row in
+                                GridRow {
+                                    ForEach(rows[row].indices, id: \.self) { column in
+                                        paragraph(rows[row][column]).fontWeight(row == 0 ? .semibold : .regular)
+                                            .frame(idealWidth: 145, maxWidth: 225, alignment: .leading)
+                                    }
+                                }
+                                if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
+                            }
+                        }.padding(8)
+                    }
                 }
             }
         }
         .frame(maxWidth: readingLayout ? 820 : .infinity, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+    }
+
+    private var blocks: [Block] {
+        let lines = text.components(separatedBy: "\n")
+        guard formattedBlocks else { return lines.filter { !readingLayout || !$0.isEmpty }.map(Block.line) }
+
+        func cells(_ line: String) -> [String] {
+            let row = line.trimmingCharacters(in: .whitespaces)
+            guard row.hasPrefix("|"), row.hasSuffix("|") else { return [] }
+            let marker = "\u{001F}"
+            return row.dropFirst().dropLast().replacingOccurrences(of: "\\|", with: marker)
+                .components(separatedBy: "|").map {
+                    $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: marker, with: "|")
+                }
+        }
+        var result: [Block] = []
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            index += 1
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let marker = trimmed.first, marker == "`" || marker == "~",
+               trimmed.prefix(while: { $0 == marker }).count >= 3 {
+                let length = trimmed.prefix(while: { $0 == marker }).count
+                var code: [String] = []
+                while index < lines.count {
+                    let next = lines[index].trimmingCharacters(in: .whitespaces)
+                    if next.count >= length, next.allSatisfy({ $0 == marker }) { index += 1; break }
+                    code.append(lines[index])
+                    index += 1
+                }
+                result.append(.code(code.joined(separator: "\n")))
+            } else if !trimmed.isEmpty {
+                let header = cells(line)
+                let separator = index < lines.count ? cells(lines[index]) : []
+                if !header.isEmpty, header.count == separator.count,
+                   separator.allSatisfy({ $0.contains("-") && $0.allSatisfy { $0 == "-" || $0 == ":" } }) {
+                    var rows = [header]
+                    index += 1
+                    while index < lines.count {
+                        let row = cells(lines[index])
+                        guard row.count == header.count else { break }
+                        rows.append(row)
+                        index += 1
+                    }
+                    result.append(.table(rows))
+                } else { result.append(.line(line)) }
+            }
+        }
+        return result
+    }
+
+    @ViewBuilder private func textLine(_ line: String, offset: Int) -> some View {
+        if line.hasPrefix("# ") {
+            Text(String(line.dropFirst(2))).font(.title3.bold()).foregroundStyle(Color.jrHeading)
+        } else if line.hasPrefix("## ") {
+            if readingLayout && offset > 0 { Divider().padding(.top, 6) }
+            Text(String(line.dropFirst(3))).font(.headline).foregroundStyle(Color.jrHeading)
+                .padding(.top, readingLayout ? (offset == 0 ? 0 : 4) : 8)
+                .accessibilityAddTraits(.isHeader)
+        } else if readingLayout && line.hasPrefix("### ") {
+            Text(String(line.dropFirst(4))).font(.subheadline.bold()).foregroundStyle(Color.jrHeading)
+                .padding(.top, 4)
+                .accessibilityAddTraits(.isHeader)
+        } else if line.hasPrefix("| ") {
+            Text(line).font(.system(.caption, design: .monospaced))
+        } else if readingLayout && line.hasPrefix("- ") {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Text("•").foregroundStyle(Color.jrBlue).accessibilityHidden(true)
+                paragraph(String(line.dropFirst(2)))
+            }
+        } else if scrollable || !line.isEmpty {
+            paragraph(line)
+        }
     }
 
     private func paragraph(_ line: String) -> some View {
@@ -1112,7 +1266,7 @@ struct JRPrimaryButtonStyle: ButtonStyle {
 
 struct CapturePermissionButton: View {
     var body: some View {
-        Button("Open screen & system audio settings…") {
+        Button("Open Screen & System Audio Settings…") {
             NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
             NSWorkspace.shared.open(CapturePermission.settingsURL)
         }.font(.caption)
@@ -1161,11 +1315,11 @@ struct ProjectActionsMenu: View {
     let project: MemoryProject
     var body: some View {
         Menu {
-            Button(project.archived ? "Resume project" : "Archive project") { Task { await model.setArchived(project, archived: !project.archived) } }
+            Button(project.archived ? "Resume Project" : "Archive Project") { Task { await model.setArchived(project, archived: !project.archived) } }
                 .disabled(model.projectActionBlocker(project) != nil)
             if let reason = model.projectActionBlocker(project) { Text(reason).font(.caption) }
             Divider()
-            Button("Remove project…", role: .destructive) { model.projectToDelete = project }
+            Button("Remove Project…", role: .destructive) { model.projectToDelete = project }
         } label: { Image(systemName: "ellipsis").foregroundStyle(.white).frame(width: 18, height: 24) }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.white).fixedSize()
         .help("Archive or remove project")

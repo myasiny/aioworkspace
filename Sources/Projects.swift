@@ -90,3 +90,19 @@ enum ProjectCatalog {
         return unique(records).filter { !deleted.contains(removalKey($0)) }
     }
 }
+
+struct WorkspacePage {
+    static let size = 10
+    let index: Int
+    let count: Int
+    let range: Range<Int>
+
+    init(count itemCount: Int, index requestedIndex: Int) {
+        count = max(1, (itemCount + Self.size - 1) / Self.size)
+        index = min(max(0, requestedIndex), count - 1)
+        let start = index * Self.size
+        range = start..<min(itemCount, start + Self.size)
+    }
+
+    static func index(containing itemIndex: Int) -> Int { itemIndex / size }
+}

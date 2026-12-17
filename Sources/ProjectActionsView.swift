@@ -11,9 +11,9 @@ struct ProjectActionsButton: View {
 
     var body: some View {
         Button { showing.toggle() } label: {
-            Label("Project actions", systemImage: "checklist").labelStyle(.iconOnly)
+            Label("Project Actions", systemImage: "checklist").labelStyle(.iconOnly)
         }
-        .help("Project actions")
+        .help("Project Actions")
         .popover(isPresented: $showing, arrowEdge: .bottom) {
             ProjectActionsPopover(library: library, assignee: assignee, projectID: $projectID, open: { action in
                 let message = open(action)
@@ -74,10 +74,10 @@ struct ProjectActionsPopover: View {
 
     private var header: some View {
         HStack(spacing: 16) {
-            Label("Project actions", systemImage: "checklist")
+            Label("Project Actions", systemImage: "checklist")
                 .font(.headline).foregroundStyle(Color.jrHeading)
             Spacer()
-            Picker("Action status", selection: $filter) {
+            Picker("Action Status", selection: $filter) {
                 ForEach(ActionFilter.allCases, id: \.self) { value in
                     Text(value.rawValue).tag(value)
                 }
@@ -87,7 +87,7 @@ struct ProjectActionsPopover: View {
                 TextField("Search projects or actions", text: $search).textFieldStyle(.plain)
                 if !search.isEmpty {
                     Button { search = "" } label: {
-                        Label("Clear search", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                        Label("Clear Search", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
                     }.buttonStyle(.plain).foregroundStyle(.secondary)
                 }
             }

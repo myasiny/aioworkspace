@@ -568,7 +568,10 @@ import Speech
             Source chat: \(job.sourceChatID.map { "codex://threads/" + $0 } ?? "Not a chat import")
             If this is Codex chat evidence, summarize only the supplied new or revised excerpts. Distinguish user requests, research findings, assistant-reported work, and independently verified results. Do not treat an assistant claim as proof that code, files, settings, or a deployment actually changed. Do not invent attendees for a chat. Preserve source links. Do not promote historical findings or suggestions into current status without dated supporting evidence.
 
-            Write for a reader who wants an ADHD-friendly briefing: at most three TL;DR points, under 60 words total, followed by at most three concrete suggestions. Lead with the most useful result or change. Put the next action first in suggestions. Use active voice and simple tenses. Write one idea per sentence. Aim for 20 words per sentence. Use the same term for the same thing. If a blocker is unknown, say so. Suggestions are proposals, not agreed actions. Then produce a useful summary, highlights, a named attendee table (name, role, evidence), decisions, action items (task, owner, due, evidence), topic notes, open questions, source-supported current state, and caveats. Action items must be explicit requests or commitments established by this source. Use one short imperative per deliverable. Record completed, cancelled, or changed work in the summary or current state with the specific task, actor, and what changed. Do not repeat a suggestion or an already completed item as an action. Use Unknown for unspecified owners/dates/roles. Never invent attendees: audio channel names identify sources, not people. Empty arrays are appropriate when evidence is absent. Cite timestamps or page/section references in evidence fields. For diagrams supplied as images, describe relationships, components, and constraints in topics. Retain detailed technical facts and distinguish plans from confirmed decisions. Distinguish this source's date from today's status. Explicitly flag contradictions with previous context rather than silently choosing a winner. Do not overwrite or remove anything; the app handles storage. Return only the supplied JSON schema.
+            In tldr, write up to three bullets and fewer than 60 words total for a reader with ADHD. Put the most useful fact, result, or change first. Choose a structure for each bullet based on its evidence: STAR (Situation, Task, Action, Result) for completed work, SCQA (Situation, Complication, Question, Answer) for a problem, PREP (Point, Reason, Example, Point) for a rationale, or BLUF (Bottom Line Up Front) for a direct update. Use the structure without naming it. Use only supported parts of the structure.
+            Use ASD-STE100-style English: use common words with one meaning and keep technical terms when they carry precision. Use active voice, simple tenses, and one idea per sentence. Aim for 20 words per sentence. Preserve qualifiers, dates, and uncertainty.
+            In projectContext, give a short interpretation of what this source changes, confirms, or leaves open in the project. Use the prior project context and confirmed current status when available. Name the specific prior evidence and its reference ID when available. Cite only actual evidence. Call out conflicts and date differences. If the prior context is insufficient, say what cannot be determined.
+            In summary, record a compact history of the submitted source itself, keeping its scope, dates, material results, and open issues. Keep company evidence out of this source summary. Add sourced highlights, attendee names and roles, decisions, actions, topics, open questions, current state, caveats, and up to three suggestions. Suggestions are proposals. Actions require explicit requests or commitments. Record changed, completed, or cancelled work with the task, actor, and change. Use Unknown for unspecified owners, dates, and roles. Channel names do not identify people. Cite timestamps, pages, sections, or existing source links. For supplied diagrams, describe relationships, components, and constraints. Do not overwrite or remove anything. Return only the supplied JSON schema.
 
             <prior-project-context>
             \(context)
@@ -602,12 +605,13 @@ import Speech
         }
     }
     func companyContext(for project: MemoryProject) throws -> String {
-        guard settings.useCompanyKnowledge else { return "Company search is disabled. Do not use company connectors. Set companyStatus to Disabled and companySources to an empty array." }
+        guard settings.useCompanyKnowledge else { return "Company search is disabled. Do not use company connectors. Set companyStatus to Disabled and companyFindings to an empty array." }
         let terms = try library?.settings(for: project).companySearch ?? ""
         return """
         Company context is enabled. Search the connected enterprise sources exposed in this Codex session: Outlook mail, Teams conversations, SharePoint/OneDrive documents, or an available company-search connector. Focus on this project (\(project.name)) and this evidence. Additional search terms: \(terms.isEmpty ? "infer specific project terms from the source" : terms).
-        Use read-only search. Read only relevant results. Include source links and dates in companySources. Separate retrieved company evidence from the submitted source; do not invent an attendee or meeting decision based on an unrelated email. Be concise and do not search unrelated personal content.
-        Set companyStatus to explain which sources were actually searched and any access/search failure. If no connector is usable, still organize the submitted source, but report that company context could not be checked. Enterprise sign-in is not evidence that retrieval worked. Do not claim to query Microsoft Copilot unless a real Copilot connector is available; other Microsoft 365 sources can be used directly.
+        Use read-only search. Read only relevant results. Separate retrieved company evidence from the submitted source. Be concise and do not search unrelated personal content.
+        In companyStatus, list the connectors and search terms actually used, the outcome, and any access or search failures. Say when a search returned no relevant findings.
+        For each relevant result, add one companyFindings entry. Set source to a Markdown link using its actual title, date (if known), and URL. In explanation, write one sentence stating what was found. In reasoning, write one sentence stating why it matters for this note. In incorporation, write one sentence naming how the note uses it, or why the note could not use it. Do not invent a result or a source URL. If no connector is usable, still organize the submitted source, but report that company context could not be checked. Enterprise sign-in is not evidence that retrieval worked. Do not claim to query Microsoft Copilot unless a real Copilot connector is available; other Microsoft 365 sources can be used directly.
         """
     }
     var actionAssignee: ActionAssignee {
@@ -665,16 +669,6 @@ import Speech
         } catch { return error.localizedDescription }
     }
     func branches(_ repo: RepositoryConfig, project: MemoryProject) async throws -> [String] { try await repositories?.branches(repo, project: project) ?? [] }
-    func startChat(in project: MemoryProject) {
-        guard !preview, !managingProjects, let route = CodexDesktopLink.newChat(in: project),
-              let root = project.root else { return }
-        let folder = URL(fileURLWithPath: root)
-        guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
-            error = "The project folder is unavailable. Reconnect it before starting a chat."
-            return
-        }
-        if !NSWorkspace.shared.open(route) { error = "Could not open a new chat in Codex." }
-    }
     func projectConversation(in project: MemoryProject) throws -> ProjectConversation {
         guard !preview, !managingProjects, !project.archived, let library else {
             throw MemoryError("This project is unavailable for chat.")
@@ -713,7 +707,7 @@ import Speech
             try FileManager.default.createDirectory(atPath: p.root!, withIntermediateDirectories: true); library.setProjects([p], preferred: p.id)
             if library.jobs.isEmpty {
                 let job = try library.addText(title: "Example · architecture review", text: "Design preview fixture", kind: "Transcript")
-                let doc = StructuredKnowledge(title: "Architecture review", summary: "The team aligned on a shared knowledge layer for project context, with a clear separation between current decisions and dated evidence.", highlights: ["A single project view connects calls, documents, and repositories.", "Current status and immutable history remain separate.", "The next milestone is a short pilot with real project material."], attendees: [Attendee(name: "Alex", role: "Engineering · example", evidence: "Introduced as the engineering lead"), Attendee(name: "Sam", role: "Product · example", evidence: "Introduced as the product owner")], decisions: [Decision(text: "Start with one project and expand after the pilot.", evidence: "Example · 08:12")], actions: [ActionItem(task: "Prepare the pilot project and reference documents", owner: "Sam", due: "To confirm", evidence: "Example · 12:34")], topics: [], openQuestions: ["Which company references should the pilot include?"], currentState: "Pilot preparation is the next agreed step in this example.", warnings: ["Design preview: these are example notes, not a real meeting."], tldr: ["Start with one project and a short pilot.", "Keep current decisions separate from dated notes.", "Connect company sources and repositories in Settings."], suggestions: ["Choose the pilot project and add its repository.", "Confirm the open question in Codex."], companySources: [], companyStatus: "Design preview · source access not checked")
+                let doc = StructuredKnowledge(title: "Architecture review", summary: "The team aligned on a shared knowledge layer for project context, with a clear separation between current decisions and dated evidence.", highlights: ["A single project view connects calls, documents, and repositories.", "Current status and immutable history remain separate.", "The next milestone is a short pilot with real project material."], attendees: [Attendee(name: "Alex", role: "Engineering · example", evidence: "Introduced as the engineering lead"), Attendee(name: "Sam", role: "Product · example", evidence: "Introduced as the product owner")], decisions: [Decision(text: "Start with one project and expand after the pilot.", evidence: "Example · 08:12")], actions: [ActionItem(task: "Prepare the pilot project and reference documents", owner: "Sam", due: "To confirm", evidence: "Example · 12:34")], topics: [], openQuestions: ["Which company references should the pilot include?"], currentState: "Pilot preparation is the next agreed step in this example.", warnings: ["Design preview: these are example notes, not a real meeting."], tldr: ["Start with one project and a short pilot.", "Keep current decisions separate from dated notes.", "Connect company sources and repositories in Settings."], suggestions: ["Choose the pilot project and add its repository.", "Confirm the open question in Codex."], companySources: [], companyStatus: "Design preview · source access not checked", projectContext: "The pilot tests how the project keeps current decisions and dated evidence separate.")
                 var done = try library.commit(doc, job: job, extracted: ExtractedSource(text: "", complete: true, notice: nil)); done = try library.cleanup(done)
                 try library.saveStatus("# Current status\n\nDesign preview — example project.\n\nPilot preparation is the next milestone. Review reference material, connect repositories, and confirm the next actions.", for: p)
                 let evidence = try library.projectStatusEvidence(for: p)
@@ -722,12 +716,11 @@ import Speech
                     completed: [.init(text: "The team agreed to start with one project.", sources: [done.reference])],
                     blocked: [],
                     next: [.init(text: "Choose the pilot project and add its repository.", sources: [done.reference])],
-                    handoff: .init(
-                        progress: [.init(text: "The team aligned on a pilot with real project material. The pilot will test how calls, documents, and repository evidence fit together.", sources: [done.reference])],
-                        decisions: [.init(text: "Start with one project to keep the initial rollout focused.", sources: [done.reference])],
-                        risks: [.init(text: "Which company references to include is still open.", sources: [done.reference])],
-                        actions: [.init(text: "Choose the pilot project, add its repository, and confirm reference access before the first test.", sources: [done.reference])]
-                    )
+                    documentation: [
+                        .init(title: "Overview", markdown: "The pilot tests how calls, documents, and repository evidence fit into one project.", sources: [done.reference]),
+                        .init(title: "Artifact Locations", markdown: "| Artifact | Location |\n| --- | --- |\n| Dated notes | `history/` |\n| Current status | `current/STATUS.md` |", sources: [done.reference]),
+                        .init(title: "Processing Steps", markdown: "1. Choose the pilot project.\n2. Add its repository.\n3. Confirm access to the pilot references.", sources: [done.reference])
+                    ]
                 )
                 var previewReport = report
                 previewReport.quickSummary = .init(

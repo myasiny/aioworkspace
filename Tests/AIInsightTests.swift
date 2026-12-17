@@ -128,6 +128,49 @@ import Foundation
         let handoffFile = library.folder(project).appendingPathComponent("current/HANDOFF.md")
         try check(savedReport.handoffMarkdown == (try Disk.read(handoffFile)) && savedReport.handoffMarkdown?.contains("../history/\(job.id)/notes.md") == true,
                   "The detailed handoff publishes the same verified links as the compact report")
+        withQuickSummary.documentation = [
+            .init(title: "Artifact Locations", markdown: "| Artifact | Location |\n| --- | --- |\n| Findings | `history/` |",
+                  sources: [job.reference]),
+            .init(title: "Processing Steps", markdown: "1. Read the research note.\n2. Check the confirmed launch date.",
+                  sources: [job.reference, "Confirmed status"])
+        ]
+        try library.saveProjectStatus(withQuickSummary, evidence: evidence, for: project)
+        let documentedReport = library.savedProjectStatus(for: project)!
+        let documentation = QuickSummaryContent(markdown: documentedReport.handoffMarkdown ?? "")
+        try check(documentedReport.usesProjectDocumentation == true &&
+                  documentation.bodyMarkdown.contains("## Artifact Locations") &&
+                  documentation.bodyMarkdown.contains("1. Read the research note.") &&
+                  !documentation.bodyMarkdown.contains("## References") &&
+                  documentation.references == summary.references &&
+                  documentedReport.handoffMarkdown == (try Disk.read(handoffFile)),
+                  "Project Documentation preserves technical Markdown and collects validated, distinct references")
+        var invalidDocumentation = withQuickSummary
+        invalidDocumentation.documentation = [.init(title: "Example", markdown: "Unverified detail", sources: ["unknown"])]
+        var rejectedDocumentation = false
+        do { try library.saveProjectStatus(invalidDocumentation, evidence: evidence, for: project) }
+        catch { rejectedDocumentation = true }
+        try check(rejectedDocumentation && library.savedProjectStatus(for: project)?.handoffMarkdown == documentedReport.handoffMarkdown,
+                  "Unsupported documentation citations preserve the last good documentation")
+        let legacyNote = NoteReadingContent(markdown: library.read(job), fallbackTitle: job.title)
+        try check(legacyNote.title == doc.title && legacyNote.keyPoints.contains("A useful dated finding.") &&
+                  legacyNote.projectContext.isEmpty && legacyNote.sourceSummary.contains(doc.summary) &&
+                  legacyNote.sourceSummary.contains("Check the research finding."),
+                  "Legacy notes keep their key points, source history and suggested steps in the two-tab layout")
+        var contextualNote = doc
+        contextualNote.projectContext = "This result supports the pilot in \(job.reference)."
+        contextualNote.companyStatus = "Searched for the pilot in company mail."
+        contextualNote.companyFindings = [.init(source: "[Pilot update](https://example.com/pilot)",
+                                              explanation: "The pilot will check the workflow.",
+                                              reasoning: "It shows what the test covers.",
+                                              incorporation: "The project context records the scope.")]
+        let view = NoteReadingContent(markdown: contextualNote.markdown(job: job), fallbackTitle: job.title)
+        try check(view.projectContext == contextualNote.projectContext &&
+                  !view.sourceSummary.contains("Searched for the pilot") &&
+                  view.companyContext.contains("Searched for the pilot") &&
+                  view.companyContext.contains("**Reasoning** — It shows what the test covers.") &&
+                  view.companyContext.contains("**Incorporation** — The project context records the scope.") &&
+                  view.references == "[Pilot update](https://example.com/pilot)",
+                  "The note layout preserves contextual interpretation, company search details and source links")
         let pending = try library.addText(title: "Follow-up evidence", text: "A new project update")
         let beforeCommit = try library.allJobs(for: project)
         try check(!library.projectStatusNeedsUpdate(for: project, jobs: beforeCommit), "Pending sources do not trigger a report refresh")

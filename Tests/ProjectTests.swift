@@ -42,20 +42,15 @@ import Foundation
         }
         let remote = MemoryProject(projectID: "remote", name: "TEST", roots: current.roots, host: CodexHost(id: "other-host", name: "Remote", ssh: "unit@example.invalid"))
         try check(ProjectCatalog.unique([current, remote]).count == 2, "Projects on separate hosts never merge")
-        let chatFolder = root.appendingPathComponent("Research + Q&A #2 ü")
-        var chatProject = current; chatProject.roots = [chatFolder.path]
-        let route = CodexDesktopLink.newChat(in: chatProject)
-        let parts = route.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
-        let query = parts?.queryItems ?? []
-        try check(parts?.scheme == "codex" && parts?.host == "new" &&
-                  query.first(where: { $0.name == "projectId" })?.value == chatProject.projectID &&
-                  query.first(where: { $0.name == "path" })?.value == chatFolder.path &&
-                  query.first(where: { $0.name == "mode" })?.value == "codex" &&
-                  parts?.percentEncodedQuery?.contains("%2B") == true && !query.contains { $0.name == "prompt" },
-                  "Start Chat targets the selected project and safely encodes folder names without a prefilled message")
-        var held = chatProject; held.metadata["yasinjr.archived"] = "true"
-        try check(CodexDesktopLink.newChat(in: remote) == nil && CodexDesktopLink.newChat(in: held) == nil,
-                  "Start Chat is available for active local projects")
+        let firstPage = WorkspacePage(count: 21, index: 0)
+        let second = WorkspacePage(count: 21, index: 1)
+        let last = WorkspacePage(count: 21, index: 2)
+        try check(firstPage.count == 3 && firstPage.range == 0..<10 && second.range == 10..<20 && last.range == 20..<21,
+                  "Project and note pages show at most ten items without dropping or repeating any")
+        try check(WorkspacePage(count: 10, index: 2).range == 0..<10 &&
+                  WorkspacePage(count: 0, index: 2).range.isEmpty &&
+                  WorkspacePage.index(containing: 10) == 1,
+                  "Pagination clamps after filtering and can reveal a selection on another page")
         let empty1 = MemoryProject(projectID: "empty-1", name: "Empty", roots: [], host: .local)
         let empty2 = MemoryProject(projectID: "empty-2", name: "Empty", roots: [], host: .local)
         try check(ProjectCatalog.unique([empty1, empty2]).count == 2 && ProjectCatalog.removalKey(empty1) != ProjectCatalog.removalKey(empty2), "Projects without a folder remain separate for archive and deletion")

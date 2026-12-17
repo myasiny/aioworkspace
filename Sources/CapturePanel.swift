@@ -60,7 +60,7 @@ struct CaptureControls: View {
                 Button {
                     Task { await recorder.toggleMicrophone() }
                 } label: {
-                    Label(recorder.micChanging ? "Changing mic…" : recorder.micEnabled ? "Mute my mic" : "Include my voice", systemImage: recorder.micEnabled ? "mic.fill" : "mic.slash.fill")
+                    Label(recorder.micChanging ? "Changing Mic…" : recorder.micEnabled ? "Mute My Mic" : "Include My Voice", systemImage: recorder.micEnabled ? "mic.fill" : "mic.slash.fill")
                         .font(.system(size: 12, weight: .semibold)).padding(.horizontal, 10).padding(.vertical, 7)
                         .frame(maxWidth: .infinity)
                         .foregroundStyle(recorder.micEnabled ? Color.white : Color.jrHeading)
@@ -72,7 +72,7 @@ struct CaptureControls: View {
                         .padding(.horizontal, 14).padding(.vertical, 7).background(Color.red, in: RoundedRectangle(cornerRadius: 8))
                 }.buttonStyle(.plain).disabled(recorder.state != .recording)
             }
-            Text(recorder.error ?? (recorder.micEnabled ? "Your mic is included · independent of Teams mute" : recorder.callAudioEnabled ? "Mac audio only · your mic is OFF" : "Your mic is OFF · enable it to include your voice"))
+            Text(recorder.error ?? (recorder.micEnabled ? "Your mic is included · call app mute is separate" : recorder.callAudioEnabled ? "Mac audio only · your mic is OFF" : "Your mic is OFF · enable it to include your voice"))
                 .font(.system(size: 10)).foregroundStyle(recorder.error == nil ? Color.secondary : Color.orange)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }

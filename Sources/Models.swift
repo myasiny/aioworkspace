@@ -262,6 +262,12 @@ struct Attendee: Codable, Hashable { var name: String; var role: String; var evi
 struct Decision: Codable, Hashable { var text: String; var evidence: String }
 struct ActionItem: Codable, Hashable { var task: String; var owner: String; var due: String; var evidence: String }
 struct KnowledgeTopic: Codable, Hashable { var heading: String; var body: String; var evidence: String }
+struct CompanyFinding: Codable, Hashable {
+    var source: String
+    var explanation: String
+    var reasoning: String
+    var incorporation: String
+}
 struct StructuredKnowledge: Codable, Hashable {
     var title: String
     var summary: String
@@ -277,6 +283,8 @@ struct StructuredKnowledge: Codable, Hashable {
     var suggestions: [String]? = nil
     var companySources: [String]? = nil
     var companyStatus: String? = nil
+    var projectContext: String? = nil
+    var companyFindings: [CompanyFinding]? = nil
     func validate() throws {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -295,7 +303,8 @@ struct StructuredKnowledge: Codable, Hashable {
             "actions": array(object(["task": str, "owner": str, "due": str, "evidence": str])),
             "topics": array(object(["heading": str, "body": str, "evidence": str])),
             "openQuestions": array(str), "currentState": str, "warnings": array(str),
-            "tldr": ["type": "array", "items": str, "maxItems": 3], "suggestions": ["type": "array", "items": str, "maxItems": 3], "companySources": array(str), "companyStatus": str
+            "tldr": ["type": "array", "items": str, "maxItems": 3], "suggestions": ["type": "array", "items": str, "maxItems": 3], "companyStatus": str, "projectContext": str,
+            "companyFindings": array(object(["source": str, "explanation": str, "reasoning": str, "incorporation": str]))
         ])
     }
     func markdown(job: KnowledgeJob) -> String {
@@ -309,13 +318,106 @@ struct StructuredKnowledge: Codable, Hashable {
             for a in attendees { text += "| \(cell(a.name)) | \(cell(a.role)) | \(cell(a.evidence)) |\n" }
         }
         if let tldr { text += "\n## TL;DR\n\n" + bullets(tldr) }
+        if let projectContext, !projectContext.isEmpty { text += "\n## Project Context\n\n\(projectContext)\n" }
         if let suggestions { text += "\n## Suggested next steps\n\n" + bullets(suggestions) }
         text += "\n## Decisions\n\n" + bullets(decisions.map { "\($0.text) — Evidence: \($0.evidence)" })
         text += "\n## Action items\n\n| Task | Owner | Due | Evidence |\n| --- | --- | --- | --- |\n"
         for a in actions { text += "| \(cell(a.task)) | \(cell(a.owner)) | \(cell(a.due)) | \(cell(a.evidence)) |\n" }
         for topic in topics { text += "\n## \(topic.heading)\n\n\(topic.body)\n\nEvidence: \(topic.evidence)\n" }
         text += "\n## Open questions\n\n\(bullets(openQuestions))\n## State supported by this source\n\n\(currentState)\n\n## Caveats\n\n\(bullets(warnings))"
-        if let companyStatus { text += "\n## Company context\n\n\(companyStatus)\n\n" + bullets(companySources ?? []) }
+        if let companyStatus {
+            text += "\n## Company context\n\n\(companyStatus)\n"
+            if let companyFindings, !companyFindings.isEmpty {
+                for (index, finding) in companyFindings.enumerated() {
+                    text += "\n### Finding \(index + 1)\n\n\(finding.explanation)\n\n**Reasoning** — \(finding.reasoning)\n\n**Incorporation** — \(finding.incorporation)\n"
+                }
+                text += "\n## References\n\n" + companyFindings.map(\.source).joined(separator: "\n") + "\n"
+            } else if let companySources, !companySources.isEmpty {
+                text += "\n" + bullets(companySources)
+            }
+        }
         return job.includingOriginalFile(in: text)
+    }
+}
+
+struct NoteReadingContent {
+    let title: String
+    let keyPoints: String
+    let projectContext: String
+    let sourceSummary: String
+    let companyContext: String
+    let references: String
+
+    init(markdown: String, fallbackTitle: String) {
+        let lines = markdown.components(separatedBy: .newlines)
+        var heading: String?
+        var body: [String] = []
+        var summary: [String] = []
+        var context: [String] = []
+        var company: [String] = []
+        var refs: [String] = []
+        var points = ""
+        var highlights: [String] = []
+        var overview = ""
+        var noteTitle = fallbackTitle
+        var fence: Character?
+
+        func finishSection() {
+            let content = body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            switch heading?.lowercased() {
+            case "tl;dr", "key points":
+                points = content
+            case "project context":
+                context.append(content)
+            case "company context":
+                company.append(content)
+            case "references":
+                refs += content.split(separator: "\n").map { line in
+                    line.hasPrefix("- ") ? String(line.dropFirst(2)) : String(line)
+                }
+            case nil:
+                if !content.isEmpty { summary.append(content) }
+            default:
+                if heading?.lowercased() == "highlights" { highlights = body.filter { $0.hasPrefix("- ") } }
+                if heading?.lowercased() == "summary" || heading?.lowercased() == "source summary" {
+                    overview = content
+                    if !content.isEmpty { summary.append(content) }
+                } else if !content.isEmpty, let heading {
+                    summary.append("### \(heading)\n\n" + content)
+                }
+            }
+            body.removeAll(keepingCapacity: true)
+        }
+
+        let metadata = ["Date: ", "Source ID: ", "Reference: ", "Type: ", "Codex chat: ", "Source chat: "]
+        var readingPreamble = true
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let marker = trimmed.first, ["`", "~"].contains(marker),
+               trimmed.prefix(while: { $0 == marker }).count >= 3 {
+                if fence == nil { fence = marker }
+                else if fence == marker, trimmed.allSatisfy({ $0 == marker }) { fence = nil }
+                body.append(line)
+            } else if fence == nil, line.hasPrefix("## ") {
+                finishSection()
+                heading = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                readingPreamble = false
+            } else if readingPreamble, body.allSatisfy({ $0.isEmpty }), line.hasPrefix("# ") {
+                noteTitle = String(line.dropFirst(2))
+            } else if !readingPreamble || !body.allSatisfy({ $0.isEmpty }) || !metadata.contains(where: line.hasPrefix) {
+                body.append(line)
+            }
+        }
+        finishSection()
+        if points.isEmpty { points = highlights.prefix(3).joined(separator: "\n") }
+        if points.isEmpty, !overview.isEmpty { points = "- " + overview.components(separatedBy: "\n\n")[0] }
+
+        title = noteTitle
+        keyPoints = points
+        projectContext = context.joined(separator: "\n\n")
+        sourceSummary = summary.joined(separator: "\n\n")
+        companyContext = company.joined(separator: "\n\n")
+        var seen: Set<String> = []
+        references = refs.filter { seen.insert($0).inserted }.joined(separator: "\n")
     }
 }

@@ -49,7 +49,7 @@ struct ProjectConversationView: View {
     private var header: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Label("Project chat", systemImage: "bubble.left.and.text.bubble.right")
+                Label("Project Chat", systemImage: "bubble.left.and.text.bubble.right")
                     .font(.headline).foregroundStyle(Color.jrHeading)
                 Text(conversation.project.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -80,7 +80,7 @@ struct ProjectConversationView: View {
                         if conversation.connecting {
                             ProgressView("Connecting to Codex…").controlSize(.small)
                         } else if conversation.link == nil {
-                            Button("Retry connection") { Task { await conversation.connect() } }
+                            Button("Retry Connection") { Task { await conversation.connect() } }
                         } else {
                             Text("Ask a question about \(conversation.project.name).").foregroundStyle(.secondary)
                         }
@@ -117,11 +117,11 @@ struct ProjectConversationView: View {
             HStack {
                 Text("Codex").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
-                Button("Copy response", systemImage: "doc.on.doc") {
+                Button("Copy Response", systemImage: "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(markdown, forType: .string)
-                }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Copy response")
-                Button("Save response", systemImage: "arrow.down.document") {
+                }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Copy Response")
+                Button("Save Response", systemImage: "arrow.down.document") {
                     save(markdown, as: "Codex response.md")
                 }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Save response as Markdown")
             }
@@ -166,7 +166,7 @@ struct ProjectConversationView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if conversation.saveFailed {
-                    Button("Retry knowledge sync") { Task { await conversation.finish() } }
+                    Button("Retry Knowledge Sync") { Task { await conversation.finish() } }
                         .disabled(!conversation.canFinish)
                 }
             }

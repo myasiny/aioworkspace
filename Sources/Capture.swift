@@ -301,7 +301,7 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard let library, let item, let project, let started else { return }
         var text = "# \(item.title)\n\nProject: \(project.name)\nStarted: \(started.ISO8601Format())\n"
         text += ended ? "Ended: \(Date().ISO8601Format())\n" : "Status: Capture in progress. If the app was interrupted, this contains only saved final speech results.\n"
-        text += "\nYour microphone starts off and is included only while explicitly enabled in YasinJr. This control is independent of Teams.\n"
+        text += "\nYour microphone starts off and is included only while explicitly enabled in YasinJr. This control is independent of your call app’s mute control.\n"
         text += "\nOn-device transcript. No audio file is created. Channel labels identify audio sources, not individual people. Verify names and decisions.\n"
         if let interruption { text += "\nCapture interrupted: \(interruption)\n" }
         if lines.isEmpty { text += "\nNo finalized speech recognized yet.\n" }

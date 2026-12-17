@@ -560,7 +560,7 @@ import AppKit
         let jobs = try allJobs(for: p)
         let briefing = try briefingMarkdown(jobs: jobs)
         let complete = jobs.filter { $0.state == .complete }.sorted { $0.created > $1.created }
-        var text = "# \(p.name) — project context\n\nUpdated: \(Date().ISO8601Format())\nCodex project: \(p.projectID)\nProject status report: current/PSR.md\nDetailed handoff: current/HANDOFF.md\nGenerated briefing: current/BRIEFING.md\n\n## Curated current status\n\n\(status(p))\n\n"
+        var text = "# \(p.name) — project context\n\nUpdated: \(Date().ISO8601Format())\nCodex project: \(p.projectID)\nProject status report: current/PSR.md\nProject documentation: current/HANDOFF.md\nGenerated briefing: current/BRIEFING.md\n\n## Curated current status\n\n\(status(p))\n\n"
         let actions = p.host.isLocal ? try resolvedActionsMarkdown(for: p, limit: 30) : ""
         if !actions.isEmpty {
             text += "## Recent action updates\n\nFull record: current/ACTIONS.json\n\n\(actions)\n\n"
