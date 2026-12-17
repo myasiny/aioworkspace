@@ -743,10 +743,11 @@ struct WorkspaceView: View {
     @ViewBuilder var currentPanel: some View {
         if let project = library.project {
             let saved = library.savedProjectStatus(for: project)
+            let documentation = saved?.handoffMarkdown
             VStack(alignment: .leading, spacing: 14) {
                 projectStatusCard(project, saved: saved)
                 DisclosureGroup(isExpanded: $documentationExpanded) {
-                    if let documentation = saved?.handoffMarkdown {
+                    if let documentation {
                         VStack(alignment: .leading, spacing: 12) {
                             if saved?.usesProjectDocumentation != true {
                                 Text("Refresh Report to update this documentation.").font(.callout).foregroundStyle(.secondary)
@@ -759,8 +760,8 @@ struct WorkspaceView: View {
                 } label: {
                     Label("Project Documentation", systemImage: "list.bullet.rectangle")
                 }
+                .disclosureGroupStyle(StatusDisclosureStyle(copyText: documentation))
             }
-            .disclosureGroupStyle(StatusDisclosureStyle())
             .frame(maxWidth: 980)
             .frame(maxWidth: .infinity)
             .padding(.bottom, 4)
@@ -806,14 +807,7 @@ struct WorkspaceView: View {
                             .accessibilityAddTraits(.isHeader)
                         Spacer()
                         if let summary {
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(summary.clipboardText, forType: .string)
-                            } label: {
-                                Label("Copy Quick Summary", systemImage: "doc.on.doc")
-                                    .labelStyle(.iconOnly)
-                            }
-                            .help("Copy Quick Summary")
+                            ReportCopyButton(title: "Copy Quick Summary", text: summary.clipboardText)
                         }
                     }
                     if stale {
@@ -1057,27 +1051,50 @@ struct NoteCompanyContext: View {
     }
 }
 
+private struct ReportCopyButton: View {
+    let title: String
+    let text: String
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        } label: {
+            Label(title, systemImage: "doc.on.doc").labelStyle(.iconOnly)
+        }
+        .help(title)
+    }
+}
+
 private struct StatusDisclosureStyle: DisclosureGroupStyle {
+    let copyText: String?
+
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button {
-                configuration.isExpanded.toggle()
-            } label: {
-                HStack(spacing: 12) {
-                    configuration.label.font(.headline).foregroundStyle(Color.jrHeading)
-                    Spacer()
-                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold)).foregroundStyle(Color.jrBlue)
-                        .accessibilityHidden(true)
+            HStack(spacing: 12) {
+                Button {
+                    configuration.isExpanded.toggle()
+                } label: {
+                    HStack(spacing: 12) {
+                        configuration.label.font(.headline).foregroundStyle(Color.jrHeading)
+                        Spacer()
+                        Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold)).foregroundStyle(Color.jrBlue)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 15)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 15)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.jrBlue.opacity(0.08))
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+
+                if let copyText, !copyText.isEmpty {
+                    ReportCopyButton(title: "Copy Project Documentation", text: copyText)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            .padding(.horizontal, 22)
+            .background(Color.jrBlue.opacity(0.08))
             if configuration.isExpanded {
                 Divider()
                 configuration.content

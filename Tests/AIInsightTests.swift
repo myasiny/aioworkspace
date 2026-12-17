@@ -75,24 +75,27 @@ import Foundation
         func quickSummary(askQuote: String? = nil) -> ProjectStatusReport.QuickSummary {
             let local = [job.reference]
             let confirmed = ["Confirmed status"]
-            return .init(description: [.init(text: "The pilot validates the launch workflow.", sources: local)],
-                         sayThis: [.init(text: "The launch date is confirmed. The pilot is next.", sources: confirmed + local)],
-                         technicalReadiness: [.init(text: "The team recorded its initial findings.", sources: local)],
-                         deliveryAndApproval: [.init(text: "The pilot budget needs approval.", sources: confirmed)],
-                         myNextMove: [.init(text: "Review the pilot plan.", sources: local)],
-                         waitingOn: [.init(text: "Approval of the pilot budget.", sources: confirmed)],
+            return .init(description: [.init(text: "validates the launch workflow with a pilot.", sources: local)],
+                         phase: [.init(text: "test and demo", sources: confirmed)],
+                         scope: [],
+                         dataSource: [.init(text: "The team uses dated pilot records.", sources: local)],
+                         solution: [.init(text: "The pilot compares each step with the launch plan.", sources: local)],
+                         output: [.init(text: "The pilot will produce a list of gaps.", sources: local)],
+                         features: [],
+                         status: [.init(text: "The launch date is confirmed. The budget needs approval.", sources: confirmed)],
+                         next: [.init(text: "Review the pilot plan.", sources: local)],
                          decisionNeeded: askQuote.map {
                             [.init(source: "Confirmed status", quote: $0)]
                          } ?? [])
         }
-        let noAsk = quickSummary().markdown(evidence: evidence)
-        let fabricatedAsk = quickSummary(askQuote: "Please approve immediately.").markdown(evidence: evidence)
-        let negativeAsk = quickSummary(askQuote: "Travel approval is not required.").markdown(evidence: evidence)
-        let question = quickSummary(askQuote: "The team confirmed the launch date.").markdown(evidence: evidence)
-        let openQuestion = quickSummary(askQuote: "Is travel approval required?").markdown(evidence: evidence)
-        let tentativeAsk = quickSummary(askQuote: "We might need budget approval.").markdown(evidence: evidence)
+        let noAsk = quickSummary().markdown(projectName: project.name, evidence: evidence)
+        let fabricatedAsk = quickSummary(askQuote: "Please approve immediately.").markdown(projectName: project.name, evidence: evidence)
+        let negativeAsk = quickSummary(askQuote: "Travel approval is not required.").markdown(projectName: project.name, evidence: evidence)
+        let question = quickSummary(askQuote: "The team confirmed the launch date.").markdown(projectName: project.name, evidence: evidence)
+        let openQuestion = quickSummary(askQuote: "Is travel approval required?").markdown(projectName: project.name, evidence: evidence)
+        let tentativeAsk = quickSummary(askQuote: "We might need budget approval.").markdown(projectName: project.name, evidence: evidence)
         try check([noAsk, fabricatedAsk, negativeAsk, question, openQuestion, tentativeAsk]
-                  .allSatisfy { !$0.contains("Decision needed") },
+                  .allSatisfy { !$0.contains("Decision Needed") },
                   "Quick summary hides absent, invented, negated, and non-request decision text")
         var withQuickSummary = report
         withQuickSummary.quickSummary = quickSummary(askQuote: "Please approve the pilot budget by Friday.")
@@ -100,17 +103,23 @@ import Foundation
         let savedReport = library.savedProjectStatus(for: project)!
         let compact = savedReport.quickSummaryMarkdown ?? ""
         let summary = QuickSummaryContent(markdown: compact)
-        try check(summary.bodyMarkdown.hasPrefix("The pilot validates the launch workflow.") &&
-                  summary.bodyMarkdown.contains("**Currently**") && summary.bodyMarkdown.contains("**Decision needed**") &&
-                  summary.bodyMarkdown.contains("Please approve the pilot budget by Friday.") &&
+        try check(summary.bodyMarkdown.hasPrefix("**Insights** validates the launch workflow with a pilot.\n\nCurrent phase is test and demo.") &&
+                  summary.bodyMarkdown.contains("**Data Source:** The team uses dated pilot records.") &&
+                  summary.bodyMarkdown.contains("**Solution:** The pilot compares each step with the launch plan.") &&
+                  summary.bodyMarkdown.contains("**Output:** The pilot will produce a list of gaps.") &&
+                  summary.bodyMarkdown.contains("**Status:** The launch date is confirmed.") &&
+                  summary.bodyMarkdown.contains("**Next:** Review the pilot plan.") &&
+                  summary.bodyMarkdown.contains("**Decision Needed:** Please approve the pilot budget by Friday.") &&
+                  !summary.bodyMarkdown.contains("**Scope:**") && !summary.bodyMarkdown.contains("**Features:**") &&
                   !summary.bodyMarkdown.contains("]("),
-                  "Quick summary shows the description and documented decision with citations outside the reading flow")
+                  "Quick Summary leads with project purpose and phase, then shows supported details and a documented decision")
         try check(summary.references == ["[\(job.reference)](../history/\(job.id)/notes.md)", "[Confirmed status](STATUS.md)"],
-                  "Quick summary puts each distinct, valid source link in the footer in first-use order")
-        try check(summary.clipboardText.contains("Currently\n\nThe launch date is confirmed.") &&
+                  "Quick Summary puts each distinct, valid source link in the footer in first-use order")
+        try check(summary.clipboardText.hasPrefix("Quick Summary\n\nInsights validates the launch workflow with a pilot.\n\nCurrent phase is test and demo.") &&
+                  summary.clipboardText.contains("Output: The pilot will produce a list of gaps.") &&
                   summary.clipboardText.hasSuffix("References · \(job.reference), Confirmed status") &&
                   !summary.clipboardText.contains("**") && !summary.clipboardText.contains("../history"),
-                  "Copy includes the brief and source IDs in readable plain text")
+                  "Copy includes the project overview and source IDs in readable plain text")
         let legacySummary = QuickSummaryContent(markdown: """
             **Say this**
 
@@ -171,6 +180,15 @@ import Foundation
                   view.companyContext.contains("**Incorporation** — The project context records the scope.") &&
                   view.references == "[Pilot update](https://example.com/pilot)",
                   "The note layout preserves contextual interpretation, company search details and source links")
+        var previousFormat = documentedReport
+        previousFormat.usesProjectOverviewSummary = nil
+        let savedReportFile = library.folder(project).appendingPathComponent("current/PSR.json")
+        try Disk.save(previousFormat, savedReportFile)
+        try check(library.savedProjectStatus(for: project)?.quickSummaryMarkdown == previousFormat.quickSummaryMarkdown &&
+                  library.projectStatusNeedsUpdate(for: project, jobs: legacyJobs) &&
+                  !library.projectStatusNeedsUpdate(for: project, jobs: legacyJobs, includeMissingSections: false),
+                  "Opening an existing project can refresh the Quick Summary format while keeping the cached report readable")
+        try Disk.save(documentedReport, savedReportFile)
         let pending = try library.addText(title: "Follow-up evidence", text: "A new project update")
         let beforeCommit = try library.allJobs(for: project)
         try check(!library.projectStatusNeedsUpdate(for: project, jobs: beforeCommit), "Pending sources do not trigger a report refresh")

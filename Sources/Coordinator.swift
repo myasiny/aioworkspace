@@ -724,12 +724,15 @@ import Speech
                 )
                 var previewReport = report
                 previewReport.quickSummary = .init(
-                    description: [.init(text: "Product intelligence brings calls, documents, and repository updates into one project workspace.", sources: [done.reference])],
-                    sayThis: [.init(text: "We agreed to start with one project. The next milestone is a pilot with real project material.", sources: [done.reference])],
-                    technicalReadiness: [.init(text: "The pilot will check that source links and project history are easy to find.", sources: [done.reference])],
-                    deliveryAndApproval: [.init(text: "Sam is preparing the pilot project and its reference documents.", sources: [done.reference])],
-                    myNextMove: [.init(text: "Choose the pilot repository.", sources: [done.reference])],
-                    waitingOn: [.init(text: "Confirmation of which company references the pilot can use.", sources: [done.reference])],
+                    description: [.init(text: "brings calls, documents, and repository updates into one project workspace.", sources: [done.reference])],
+                    phase: [.init(text: "pilot preparation", sources: [done.reference])],
+                    scope: [.init(text: "The initial pilot covers one project.", sources: [done.reference])],
+                    dataSource: [],
+                    solution: [.init(text: "Separate current decisions from dated notes and link the notes to their sources.", sources: [done.reference])],
+                    output: [],
+                    features: [],
+                    status: [.init(text: "The team agreed to start with one project. Sam is preparing its reference documents.", sources: [done.reference])],
+                    next: [.init(text: "Choose the pilot repository and confirm access to company references.", sources: [done.reference])],
                     decisionNeeded: []
                 )
                 try library.saveProjectStatus(previewReport, evidence: evidence, for: p)

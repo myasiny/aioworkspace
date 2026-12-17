@@ -356,8 +356,9 @@ import AppKit
                   send({'id':i,'error':{'code':-32000,'message':'Fixture report service unavailable'}});continue
                 answer={'standing':[{'text':'The project is in progress.', 'sources':['Fixture source']}],'completed':[],'blocked':[],'next':[],
                         'documentation':[{'title':'Overview','markdown':'The initial workstream is under review.','sources':['Fixture source']}],
-                        'quickSummary':{'description':[{'text':'The project validates an example workflow.', 'sources':['Fixture source']}],
-                                        'sayThis':[],'technicalReadiness':[],'deliveryAndApproval':[],'myNextMove':[],'waitingOn':[],'decisionNeeded':[]}}
+                        'quickSummary':{'description':[{'text':'validates an example workflow.', 'sources':['Fixture source']}],
+                                         'phase':[{'text':'development','sources':['Fixture source']}],'scope':[],'dataSource':[],'solution':[],
+                                        'output':[],'features':[],'status':[],'next':[],'decisionNeeded':[]}}
                 if (root/'report-always-invalid').exists() or ((root/'report-invalid-once').exists() and local_turns==1):
                   answer['documentation'][0]['sources']=['unsupplied fixture reference']
               send({'method':'item/completed','params':{'threadId':'fixture-chat','turnId':'turn-1','item':{'type':'agentMessage','phase':'final_answer','text':json.dumps(answer)}}})
@@ -397,7 +398,8 @@ import AppKit
         let report = try await client.generateProjectStatus(for: project, evidence: reportEvidence, configuration: AIConfiguration())
         let reportThread = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("thread-params.json"))) as! [String: Any]
         let releasedReportSession = try await chatReleased()
-        try check(report.standing.first?.sources == ["Fixture source"] && report.documentation?.first?.sources == ["Fixture source"] && reportThread["ephemeral"] as? Bool == true
+        try check(report.standing.first?.sources == ["Fixture source"] && report.documentation?.first?.sources == ["Fixture source"] &&
+                  report.quickSummary?.phase.first?.text == "development" && reportThread["ephemeral"] as? Bool == true
                   && reportThread["projectId"] == nil && releasedReportSession, "The rollup returns validated citations and releases its temporary Codex session")
         let operationsFile = root.appendingPathComponent("operations.json")
         func readOperations() throws -> [[String: Any]] {

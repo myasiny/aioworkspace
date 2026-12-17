@@ -325,7 +325,7 @@ import Foundation
                 do { report = try Disk.decoder.decode(ProjectStatusReport.self, from: Data(text.utf8)) }
                 catch is DecodingError { throw ReportOutputError("Codex returned an unreadable report structure.") }
                 guard report.documentation != nil else { throw ReportOutputError("The report is missing its Project Documentation.") }
-                guard report.quickSummary != nil else { throw ReportOutputError("The report is missing its Quick summary.") }
+                guard report.quickSummary != nil else { throw ReportOutputError("The report is missing its Quick Summary.") }
                 try report.validate(against: sourceIDs)
                 return report
             }
