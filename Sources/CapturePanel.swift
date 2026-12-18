@@ -156,8 +156,10 @@ private struct CallSuggestionCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 HStack(spacing: 8) {
-                    Text(item.source).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
-                        .accessibilityLabel("Project reference \(item.source)")
+                    Text(item.sourceLabel ?? item.source).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help(item.source)
+                        .accessibilityLabel("Suggestion evidence \(item.source)")
                     Spacer()
                     Button { suggestions.page(-1) } label: { Image(systemName: "chevron.left") }
                         .disabled(suggestions.selected == 0).accessibilityLabel("Previous Suggestion")

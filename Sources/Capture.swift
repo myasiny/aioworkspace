@@ -204,7 +204,7 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     @Published var error: String?
     @Published private(set) var needsCapturePermission = false
     @Published private(set) var keptSuggestions: [CallSuggestion] = []
-    var onFinalSpeech: ((String) -> Void)?
+    var onFinalSpeech: ((TranscriptLine) -> Void)?
     private var capture: AudioCapture?
     private var channels: [SpeechChannel] = []
     private var lines: [TranscriptLine] = []
@@ -296,9 +296,10 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard state != .idle else { return }
         if channel.hasPrefix("You") { partialMic = final || !micEnabled ? "" : text } else { partialCall = final ? "" : text }
         if final && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            lines.append(TranscriptLine(seconds: seconds, channel: channel, text: text)); lineCount = lines.count
+            let line = TranscriptLine(seconds: seconds, channel: channel, text: text)
+            lines.append(line); lineCount = lines.count
             do { try persist(ended: false) } catch { Task { await fail("Could not save transcript: \(error.localizedDescription)") } }
-            if state == .recording { onFinalSpeech?(text) }
+            if state == .recording { onFinalSpeech?(line) }
         }
     }
     func setKept(_ suggestion: CallSuggestion, keep: Bool) {

@@ -119,6 +119,7 @@ struct AppSettings: Codable, Equatable {
     var includeCallAudio = true
     var autoProcess = true
     var liveCallSuggestions = false
+    var relatedProjectCallSuggestions = false
     var codexExecutable = ""
     var syncFrequency: SyncFrequency = .hourly
     var useCompanyKnowledge = true
@@ -128,7 +129,7 @@ struct AppSettings: Codable, Equatable {
     var deletedProjectKeys: [String] = []
     var actionOwner = ""
     init() {}
-    enum CodingKeys: String, CodingKey { case hosts, selectedProject, localeID, includeCallAudio, autoProcess, liveCallSuggestions, codexExecutable, syncFrequency, useCompanyKnowledge, includeCodexChats, aiModel, aiEffort, deletedProjectKeys, actionOwner }
+    enum CodingKeys: String, CodingKey { case hosts, selectedProject, localeID, includeCallAudio, autoProcess, liveCallSuggestions, relatedProjectCallSuggestions, codexExecutable, syncFrequency, useCompanyKnowledge, includeCodexChats, aiModel, aiEffort, deletedProjectKeys, actionOwner }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hosts = try c.decodeIfPresent([CodexHost].self, forKey: .hosts) ?? [.local]
@@ -137,6 +138,7 @@ struct AppSettings: Codable, Equatable {
         includeCallAudio = try c.decodeIfPresent(Bool.self, forKey: .includeCallAudio) ?? true
         autoProcess = try c.decodeIfPresent(Bool.self, forKey: .autoProcess) ?? true
         liveCallSuggestions = try c.decodeIfPresent(Bool.self, forKey: .liveCallSuggestions) ?? false
+        relatedProjectCallSuggestions = try c.decodeIfPresent(Bool.self, forKey: .relatedProjectCallSuggestions) ?? false
         codexExecutable = try c.decodeIfPresent(String.self, forKey: .codexExecutable) ?? ""
         syncFrequency = try c.decodeIfPresent(SyncFrequency.self, forKey: .syncFrequency) ?? .hourly
         useCompanyKnowledge = try c.decodeIfPresent(Bool.self, forKey: .useCompanyKnowledge) ?? true

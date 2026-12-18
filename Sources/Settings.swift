@@ -238,6 +238,9 @@ struct SettingsView: View {
                 if appDraft.liveCallSuggestions {
                     Text("New captures can send short transcript excerpts and matching project notes to Codex. Use Keep to include a suggestion in the transcript.")
                         .font(.caption).foregroundStyle(.secondary)
+                    Toggle("Include Related Projects in Call Suggestions", isOn: $appDraft.relatedProjectCallSuggestions)
+                    Text("Allow short excerpts from relevant projects on the same Codex host to inform suggestions in new captures.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Toggle("Create AI Notes After Capture or Import", isOn: $appDraft.autoProcess)
                 Toggle("Include Completed Codex Chats in Project Knowledge", isOn: $appDraft.includeCodexChats)

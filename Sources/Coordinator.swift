@@ -331,15 +331,17 @@ import Speech
         guard recorder.state == .idle, let library, let project = library.project else { return }
         if settings.liveCallSuggestions, !preview {
             let configuration = AIConfiguration.effective(app: settings, project: (try? library.settings(for: project)) ?? ProjectSettings())
+                .forLiveCall(models: modelCatalogs[project.host.id] ?? [], defaultModel: codexDefaults[project.host.id]?.model ?? "")
             let executable = settings.codexExecutable
-            liveSuggestions.begin { transcript in
-                let references = try await Task.detached(priority: .utility) {
-                    try library.liveCallReferences(for: project, transcript: transcript)
-                }.value
-                guard !references.isEmpty else { return nil }
+            let user = actionAssignee.name
+            let related = settings.relatedProjectCallSuggestions ? library.projects : []
+            let index = CallKnowledgeIndex(library: library)
+            liveSuggestions.begin { context in
+                let references = try await index.search(context, project: project, related: related, asOf: Date())
                 try Task.checkCancellation()
                 let client = CodexClient(host: project.host, executableOverride: executable, requestTimeout: .seconds(5))
-                return try await client.suggestDuringCall(transcript: transcript, references: references, configuration: configuration)
+                return try await client.suggestDuringCall(context, project: project.name, user: user,
+                                                          references: references, configuration: configuration)
             }
         }
         recorder.onFinalSpeech = { [weak self] text in self?.liveSuggestions.receive(text) }

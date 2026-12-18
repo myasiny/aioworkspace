@@ -29,16 +29,17 @@ import AppKit
                   replies[1]["id"] as? Int == 2, "Codex framing preserves a large fragmented reply and the following valid message")
         let suggestions = LiveCallSuggestions()
         let defaultSettings = try Disk.decoder.decode(AppSettings.self, from: Data("{}".utf8))
-        try check(!defaultSettings.liveCallSuggestions && !AppSettings().liveCallSuggestions,
-                  "Live call suggestions default off for new and existing settings")
+        try check(!defaultSettings.liveCallSuggestions && !AppSettings().liveCallSuggestions &&
+                  !defaultSettings.relatedProjectCallSuggestions && !AppSettings().relatedProjectCallSuggestions,
+                  "Live call suggestions and cross-project retrieval default off for new and existing settings")
         var calls = 0
-        suggestions.begin { transcript in
+        suggestions.begin { context in
             calls += 1
-            guard transcript.contains("deployment") else { return nil }
+            guard context.trigger.line.text.contains("deployment") else { return nil }
             return CallSuggestion(kind: .ask, text: "Which deployment is approved?", source: "STATUS")
         }
-        suggestions.receive("Good morning, everyone.")
-        suggestions.receive("Which deployment has sign-off?")
+        suggestions.receive(.init(seconds: 0, channel: "Call", text: "Good morning, everyone."))
+        suggestions.receive(.init(seconds: 27, channel: "Call", text: "Which deployment has sign-off?"))
         for _ in 0..<30 where !suggestions.visible { try await Task.sleep(for: .milliseconds(100)) }
         try check(calls == 1 && suggestions.visible && suggestions.current?.source == "STATUS",
                   "A live speech cue produces one grounded card after the debounce")
@@ -52,6 +53,7 @@ import AppKit
         }
         suggestions.end()
         try check(!suggestions.visible && suggestions.history.isEmpty, "Closing capture clears the in-memory suggestion session")
+        try await CallSuggestionReplay.run(at: root.appendingPathComponent("call-replay"), check: check)
         try await ProjectConversationChecks.run(root: root.appendingPathComponent("project-conversation-fixtures"), check: check)
         func project(_ id: String) -> MemoryProject {
             MemoryProject(projectID: id, name: id, roots: [root.appendingPathComponent(id).path], host: .local)
@@ -415,9 +417,10 @@ import AppKit
               send({'method':'thread/tokenUsage/updated','params':{'threadId':'fixture-chat','turnId':'turn-1','tokenUsage':{'total':{'inputTokens':80,'cachedInputTokens':20,'outputTokens':20,'reasoningOutputTokens':5,'totalTokens':100}}}})
               send({'method':'thread/tokenUsage/updated','params':{'threadId':'unrelated-chat','tokenUsage':{'total':{'totalTokens':999}}}})
               answer=result
-              if 'quote' in p['outputSchema']['properties']:
-                answer={'kind':'ask','text':'Has the Friday deployment been approved?', 'source':'STATUS', 'quote':'The Friday deployment is proposed.'}
-                if (root/'unsupported-call-suggestion').exists(): answer['quote']='The Tuesday deployment is approved.'
+              if 'triggerQuote' in p['outputSchema']['properties']:
+                answer={'kind':'ask','reason':'commitment','text':'Has the Friday deployment been approved?',
+                        'triggerQuote':'Which deployment is approved?', 'citations':[{'id':'STATUS','quote':'The Friday deployment is proposed.'}]}
+                if (root/'unsupported-call-suggestion').exists(): answer['citations'][0]['quote']='The Tuesday deployment is approved.'
               elif 'standing' in p['outputSchema']['properties']:
                 local_turns=sum(item['method']=='turn/start' and item['pid']==os.getpid() for item in operations)
                 if (root/'report-rpc-failure').exists():
@@ -572,18 +575,23 @@ import AppKit
         let processorPID = operations.first(where: { $0["method"] as? String == "thread/start" })?["pid"] as? Int
         let metadataPID = operations.first(where: { $0["method"] as? String == "project/list" })?["pid"] as? Int
         try check(processorPID != nil && processorPID != metadataPID && operations.contains(where: { $0["method"] as? String == "thread/unsubscribe" }), "Chat sessions are isolated from the reusable project connection and unsubscribe before shutdown")
-        let projectEvidence = [CallReference(id: "STATUS", text: "The Friday deployment is proposed.")]
+        let projectEvidence = [CallReference(id: "STATUS", scope: .current, project: "Fixture", date: nil,
+                                             text: "The Friday deployment is proposed.")]
+        let trigger = CallPassage(sequence: 1, line: .init(seconds: 5, channel: "Call", text: "Which deployment is approved?"))
+        guard let context = CallContext(passages: [trigger], trigger: trigger) else { throw MemoryError("Missing live fixture context.") }
         let live = CodexClient(host: .local, executableOverride: mock.path)
-        let suggestion = try await live.suggestDuringCall(transcript: "Which deployment is approved?", references: projectEvidence, configuration: AIConfiguration())
+        let suggestion = try await live.suggestDuringCall(context, project: "Fixture", user: "Yasin",
+                                                          references: projectEvidence, configuration: AIConfiguration())
         let liveParams = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("thread-params.json"))) as? [String: Any]
-        try check(suggestion?.source == "STATUS" && liveParams?["ephemeral"] as? Bool == true
+        try check(suggestion?.sourceLabel == "Project · STATUS" && liveParams?["ephemeral"] as? Bool == true
                   && liveParams?["approvalPolicy"] as? String == "never", "Live suggestions run in a dedicated ephemeral session with a supporting reference")
         for _ in 0..<30 {
             if try await chatReleased() { break }
             try await Task.sleep(for: .milliseconds(30))
         }
         try Disk.write("", root.appendingPathComponent("unsupported-call-suggestion"))
-        let unsupported = try await live.suggestDuringCall(transcript: "Which deployment is approved?", references: projectEvidence, configuration: AIConfiguration())
+        let unsupported = try await live.suggestDuringCall(context, project: "Fixture", user: "Yasin",
+                                                           references: projectEvidence, configuration: AIConfiguration())
         try check(unsupported == nil, "Live suggestions reject quotes missing from their cited source")
     }
 }

@@ -48,7 +48,7 @@ import AppKit
         if p.host.isLocal, let root = p.root { return URL(fileURLWithPath: root).appendingPathComponent(".yasinjr", isDirectory: true) }
         return appData.appendingPathComponent("remote/\(p.host.id)/\(p.projectID)/.yasinjr", isDirectory: true)
     }
-    private nonisolated static let emptyStatus = "# Current status\n\nNo curated status has been recorded yet. Read dated evidence and confirm decisions before treating them as current.\n"
+    nonisolated static let emptyStatus = "# Current status\n\nNo curated status has been recorded yet. Read dated evidence and confirm decisions before treating them as current.\n"
 
     nonisolated func confirmedStatus(for project: MemoryProject) -> String? {
         let file = folder(project).appendingPathComponent("current/STATUS.md")
